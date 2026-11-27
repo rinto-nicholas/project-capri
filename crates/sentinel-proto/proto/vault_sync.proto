@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package sentinel.vault.v1;
+
+// Portable cross-OS state snapshot persisted at ./usb_vault/vault_sync.bin.zst
+message VaultSnapshot {
+  uint32 schema_version = 1;
+  // UTC epoch milliseconds when this snapshot was exported.
+  int64 exported_at = 2;
+  // Originating OS identifier (e.g., "windows", "linux").
+  string source_os = 3;
+
+  repeated EpisodicMemoryRecord episodic_memories = 4;
+  repeated TaskLedgerRecord task_ledger = 5;
+  repeated BehaviorTelemetryRecord behavior_telemetry = 6;
+
+  // Phase 2 additions (schema_version = 2)
+  repeated HabitScoreRecord habit_scores = 7;
+  repeated SecurityBaselineRecord security_baselines = 8;
+}
+
+message EpisodicMemoryRecord {
+  string id = 1;
+  // Event occurrence time in UTC epoch milliseconds.
+  int64 timestamp = 2;
+  string os_source = 3;
+  string summary = 4;
+  // 384-dimensional float vector matching sqlite-vec float[384].
+  repeated float embedding = 5;
+  // Last-write-wins reconciliation timestamp in UTC epoch milliseconds.
+  int64 updated_at = 6;
+}
+
+message TaskLedgerRecord {
+  string id = 1;
+  string title = 2;
+  optional int64 due_timestamp = 3;
+  int32 priority = 4;
+  string status = 5;
+  optional int32 learned_best_hour = 6;
+  // Last-write-wins reconciliation timestamp in UTC epoch milliseconds.
+  int64 updated_at = 7;
+}
+
+message BehaviorTelemetryRecord {
+  string id = 1;
+  string window_class = 2;
+  string app_name = 3;
+  int64 duration_sec = 4;
+  double productive_score = 5;
+  // Telemetry event timestamp in UTC epoch milliseconds.
+  int64 recorded_at = 6;
+}
+
+message HabitScoreRecord {
+  string id = 1;
+  int32 hour_of_day = 2;
+  string app_name = 3;
+  double ema_productivity = 4;
+  uint64 sample_count = 5;
+  int64 updated_at = 6;
+}
+
+message SecurityBaselineRecord {
+  string exe_sha256 = 1;
+  string app_name = 2;
+  string exe_path = 3;
+  string os_source = 4;
+  bool provenance_verified = 5;
+  string provenance_reason = 6;
+  double risk_score = 7;
+  double max_section_entropy = 8;
+  uint32 suspicious_import_count = 9;
+  int64 last_seen_at = 10;
+  int64 updated_at = 11;
+}

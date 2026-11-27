@@ -1,0 +1,19 @@
+[package]
+name = "sentinel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["llm"]
+llm = ["dep:llama-cpp-2"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+llama-cpp-2 = { workspace = true, optional = true }
+sentinel-memory = { path = "../sentinel-memory" }
+serde.workspace = true
+serde_json.workspace = true

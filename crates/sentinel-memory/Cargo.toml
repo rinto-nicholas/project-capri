@@ -1,0 +1,18 @@
+[package]
+name = "sentinel-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+prost.workspace = true
+rusqlite.workspace = true
+sentinel-proto = { path = "../sentinel-proto" }
+serde.workspace = true
+serde_json.workspace = true
+sqlite-vec.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+zerocopy.workspace = true
+zstd.workspace = true
