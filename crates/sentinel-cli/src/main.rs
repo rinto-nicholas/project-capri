@@ -1,16 +1,18 @@
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
 use sentinel_cli::brain::run_conversational_turn;
 use sentinel_cli::llm::{ChatTurn, InferenceEngine};
 use sentinel_cli::signals::ShutdownGuard;
-use sentinel_cli::tools::{execute_tool_call, parse_tool_call};
+use sentinel_cli::tools::{execute_tool_call, parse_tool_call, ToolCallRequest};
 use sentinel_memory::{
     current_os_tag, format_utc_ms, reconcile_with_vault, resolve_host_db_path,
     resolve_portable_model_path, resolve_usb_vault_path, MemoryStore,
 };
+use sentinel_observer::{ObserverHandle, DEFAULT_SAMPLE_INTERVAL_SECS};
 
 #[cfg(feature = "llm")]
 use sentinel_cli::llm::{LlamaConfig, LlamaCppEngine};
@@ -21,7 +23,7 @@ const DEFAULT_MODEL_FILENAME: &str = "qwen2.5-3b-instruct-q4_k_m.gguf";
 #[command(
     name = "sentinel-cli",
     version,
-    about = "Sentinel Core (Phase 1): Portable Persistent Memory + Local LLM CLI Brain"
+    about = "Sentinel Core (Phase 2): Persistent Memory + Passive Telemetry + Security Auditor + Local LLM Brain"
 )]
 struct Cli {
     /// Reconcile host SQLite store bidirectionally with ./usb_vault/vault_sync.bin.zst on startup.
@@ -60,9 +62,13 @@ struct Cli {
     #[arg(long)]
     prompt: Option<String>,
 
-    /// Start without loading GGUF model weights (allows /tasks, /memories, /tool, and /sync commands).
+    /// Start without loading GGUF model weights (allows /tasks, /memories, /habits, /audit, /tool, and /sync).
     #[arg(long)]
     memory_only: bool,
+
+    /// Disable the 30-second background telemetry & habit-learning thread.
+    #[arg(long)]
+    no_observer: bool,
 }
 
 fn main() -> Result<()> {
@@ -96,11 +102,13 @@ fn main() -> Result<()> {
     if cli.resume {
         let report = reconcile_with_vault(&mut store, &vault_path, &os_tag)?;
         println!(
-            "[sentinel] --resume sync complete (vault_existed={}): pulled [episodic={}, tasks={}, telemetry={}], conflicts [vault_won={}, host_won={}], total_vault_records={}",
+            "[sentinel] --resume sync complete (vault_existed={}): pulled [episodic={}, tasks={}, telemetry={}, habits={}, security={}], conflicts [vault_won={}, host_won={}], total_vault_records={}",
             report.vault_existed,
             report.episodic_pulled_from_vault,
             report.tasks_pulled_from_vault,
             report.telemetry_pulled_from_vault,
+            report.habits_pulled_from_vault,
+            report.security_pulled_from_vault,
             report.conflicts_vault_won,
             report.conflicts_host_won,
             report.total_vault_records_written
@@ -115,6 +123,20 @@ fn main() -> Result<()> {
         None
     } else {
         load_llm_engine(&cli, &model_path)?
+    };
+
+    // Spawn passive 30s foreground + idle habit-learning observer in interactive mode (unless disabled).
+    let observer_handle = if !cli.no_observer && cli.prompt.is_none() {
+        println!(
+            "[sentinel] passive habit observer active ({}s interval, idle skip >180s).",
+            DEFAULT_SAMPLE_INTERVAL_SECS
+        );
+        Some(ObserverHandle::spawn(
+            shutdown_guard.shared_store(),
+            Duration::from_secs(DEFAULT_SAMPLE_INTERVAL_SECS),
+        ))
+    } else {
+        None
     };
 
     let mut history: Vec<ChatTurn> = Vec::new();
@@ -150,7 +172,10 @@ fn main() -> Result<()> {
         }
     }
 
-    // Explicitly drop LLM engine first to release mmap/RAM before final flush.
+    // Stop background observer and release LLM RAM before final vault flush.
+    if let Some(observer) = observer_handle {
+        observer.stop();
+    }
     drop(engine);
 
     if let Some(report) = shutdown_guard.flush_and_release()? {
@@ -204,7 +229,7 @@ fn handle_user_line(
 ) -> Result<()> {
     if input == "/help" {
         println!(
-            "Commands:\n  /sync               Bidirectionally merge and flush to vault_sync.bin.zst\n  /tasks [status]     Query task_ledger (all, pending, in_progress, completed)\n  /memories <query>   Search episodic_memory via 384-dim sqlite-vec KNN\n  /tool <json>        Execute a raw JSON tool call directly\n  /exit | /quit       Flush vault_sync.bin.zst and exit"
+            "Commands:\n  /sync               Bidirectionally merge and flush to vault_sync.bin.zst\n  /tasks [status]     Query task_ledger (all, pending, in_progress, completed)\n  /memories <query>   Search episodic_memory via 384-dim sqlite-vec KNN\n  /habits [top_n]     Show learned (hour, app) EMA productivity insights\n  /audit [unverified] Audit active processes (WinVerifyTrust/pacman + PE/ELF triage)\n  /tool <json>        Execute a raw JSON tool call directly\n  /exit | /quit       Stop observer, flush vault_sync.bin.zst, and exit"
         );
         return Ok(());
     }
@@ -212,11 +237,13 @@ fn handle_user_line(
     if input == "/sync" {
         let report = guard.sync_now()?;
         println!(
-            "[sync] total_vault_records={}, pulled [episodic={}, tasks={}, telemetry={}]",
+            "[sync] total_vault_records={}, pulled [episodic={}, tasks={}, telemetry={}, habits={}, security={}]",
             report.total_vault_records_written,
             report.episodic_pulled_from_vault,
             report.tasks_pulled_from_vault,
-            report.telemetry_pulled_from_vault
+            report.telemetry_pulled_from_vault,
+            report.habits_pulled_from_vault,
+            report.security_pulled_from_vault
         );
         return Ok(());
     }
@@ -233,9 +260,13 @@ fn handle_user_line(
                     .due_timestamp
                     .map(format_utc_ms)
                     .unwrap_or_else(|| "none".to_string());
+                let best_hr = t
+                    .learned_best_hour
+                    .map(|h| format!("{h:02}:00"))
+                    .unwrap_or_else(|| "unset".to_string());
                 println!(
-                    "- [{}] {} (priority={}, due={}, id={})",
-                    t.status, t.title, t.priority, due, t.id
+                    "- [{}] {} (priority={}, due={}, best_hour={}, id={})",
+                    t.status, t.title, t.priority, due, best_hr, t.id
                 );
             }
         }
@@ -265,6 +296,32 @@ fn handle_user_line(
         return Ok(());
     }
 
+    if let Some(rest) = input.strip_prefix("/habits") {
+        let top_n = rest.trim().parse::<usize>().ok();
+        let res = guard.with_store(|store| {
+            Ok(execute_tool_call(
+                store,
+                &ToolCallRequest::GetHabitInsights { top_n },
+            ))
+        })?;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+
+    if let Some(rest) = input.strip_prefix("/audit") {
+        let only_unverified = rest.trim().eq_ignore_ascii_case("unverified");
+        let res = guard.with_store(|store| {
+            Ok(execute_tool_call(
+                store,
+                &ToolCallRequest::AuditRunningApps {
+                    only_unverified: Some(only_unverified),
+                },
+            ))
+        })?;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+
     if let Some(raw_json) = input.strip_prefix("/tool") {
         match parse_tool_call(raw_json.trim()) {
             Some(req) => {
@@ -287,7 +344,7 @@ fn handle_user_line(
         }
         None => {
             println!(
-                "[memory-only] LLM is disabled. Use /tasks, /memories, /tool <json>, or /sync."
+                "[memory-only] LLM is disabled. Use /tasks, /memories, /habits, /audit, /tool <json>, or /sync."
             );
         }
     }

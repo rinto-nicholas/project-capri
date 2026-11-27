@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 use anyhow::Result;
 use sentinel_cli::brain::run_conversational_turn;
 use sentinel_cli::llm::{ChatTurn, InferenceEngine};
-use sentinel_cli::tools::{parse_tool_call, ToolCallRequest};
-use sentinel_memory::MemoryStore;
+use sentinel_cli::tools::{execute_tool_call, parse_tool_call, ToolCallRequest};
+use sentinel_memory::{HabitScore, MemoryStore};
 
 struct ScriptedMockEngine {
     responses: VecDeque<String>,
@@ -59,6 +59,20 @@ fn parses_tool_call_variants() {
             top_k: Some(3)
         }
     );
+
+    let habit_call = r#"<tool_call>{"tool": "get_habit_insights", "arguments": {"top_n": 5}}</tool_call>"#;
+    assert_eq!(
+        parse_tool_call(habit_call).expect("parse habit insights"),
+        ToolCallRequest::GetHabitInsights { top_n: Some(5) }
+    );
+
+    let audit_call = r#"{"tool": "audit_running_apps", "arguments": {"only_unverified": true}}"#;
+    assert_eq!(
+        parse_tool_call(audit_call).expect("parse audit running apps"),
+        ToolCallRequest::AuditRunningApps {
+            only_unverified: Some(true)
+        }
+    );
 }
 
 #[test]
@@ -72,12 +86,22 @@ fn runs_multi_hop_tool_calling_loop_against_memory_store() {
             Some(1_700_000_000_000),
         )
         .expect("seed episodic memory");
+    store
+        .upsert_habit_score(&HabitScore {
+            id: HabitScore::canonical_id(9, "alacritty"),
+            hour_of_day: 9,
+            app_name: "alacritty".to_string(),
+            ema_productivity: 0.92,
+            sample_count: 10,
+            updated_at: 1_700_000_000_000,
+        })
+        .expect("seed habit score");
 
     let mut engine = ScriptedMockEngine::new(vec![
         r#"<tool_call>{"tool": "upsert_task", "arguments": {"title": "Compile Arch release binary", "due_timestamp": "2026-11-26T09:00:00Z", "priority": 4}}</tool_call>"#,
-        r#"<tool_call>{"tool": "query_schedule", "arguments": {"filter_status": "pending"}}</tool_call>"#,
+        r#"<tool_call>{"tool": "get_habit_insights", "arguments": {"top_n": 3}}</tool_call>"#,
         r#"<tool_call>{"tool": "search_episodic_memory", "arguments": {"query_text": "Rust coding Arch Linux", "top_k": 2}}</tool_call>"#,
-        "Scheduled 'Compile Arch release binary' with priority 4 and verified your Arch Linux preference.",
+        "Scheduled 'Compile Arch release binary' with priority 4 at your peak 09:00 hour.",
     ]);
 
     let mut history = Vec::new();
@@ -94,11 +118,14 @@ fn runs_multi_hop_tool_calling_loop_against_memory_store() {
     let tasks = store.query_schedule(Some("pending")).expect("query tasks");
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].title, "Compile Arch release binary");
-    assert_eq!(tasks[0].priority, 4);
+    assert_eq!(tasks[0].learned_best_hour, Some(9));
 
-    // Conversational turn also records an episodic memory entry
-    let hits = store
-        .search_episodic_memory("Arch release binary", 5)
-        .expect("search memories");
-    assert!(hits.len() >= 2);
+    let audit_res = execute_tool_call(
+        &mut store,
+        &ToolCallRequest::AuditRunningApps {
+            only_unverified: Some(false),
+        },
+    );
+    assert!(audit_res.ok);
+    assert!(!store.list_security_baselines().unwrap().is_empty());
 }

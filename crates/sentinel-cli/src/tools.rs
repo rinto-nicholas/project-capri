@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sentinel_memory::{
-    format_utc_ms, parse_flexible_timestamp_ms, MemoryStore,
-};
+use sentinel_memory::{format_utc_ms, parse_flexible_timestamp_ms, MemoryStore};
+use sentinel_security::audit_running_processes;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", content = "arguments")]
@@ -24,6 +23,14 @@ pub enum ToolCallRequest {
         query_text: String,
         top_k: Option<usize>,
     },
+    #[serde(rename = "get_habit_insights")]
+    GetHabitInsights {
+        top_n: Option<usize>,
+    },
+    #[serde(rename = "audit_running_apps")]
+    AuditRunningApps {
+        only_unverified: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,16 +40,18 @@ pub struct ToolExecutionResult {
     pub payload: Value,
 }
 
-/// Builds the system prompt advertising the three Phase 1 tools to the local GGUF model.
+/// Builds the system prompt advertising all Phase 1 & Phase 2 tools to the local GGUF model.
 pub fn build_system_prompt(os_tag: &str, now_iso: &str) -> String {
     format!(
         "You are Sentinel Core, a private, local-first personal AI running in RAM on {os_tag}. \
 Current UTC time: {now_iso}.\n\n\
-You have access to three tools backed by persistent cross-OS memory:\n\
+You have access to five tools backed by persistent cross-OS memory and host security telemetry:\n\
 1. upsert_task(title, due_timestamp, priority): Create or update a task in task_ledger. \
 `due_timestamp` may be an ISO-8601 UTC string or Unix timestamp (or null). `priority` is 1..4 (1=low, 2=medium, 3=high, 4=critical).\n\
 2. query_schedule(filter_status): List tasks from task_ledger. `filter_status` may be \"pending\", \"in_progress\", \"completed\", \"cancelled\", or \"all\".\n\
-3. search_episodic_memory(query_text, top_k): Semantic KNN search over past memories across Windows and Arch Linux.\n\n\
+3. search_episodic_memory(query_text, top_k): Semantic KNN search over past memories across Windows and Arch Linux.\n\
+4. get_habit_insights(top_n): Return top learned (hour_of_day, app_name) EMA productivity scores and learned_best_hour schedule hints.\n\
+5. audit_running_apps(only_unverified): Run Tier 1 provenance (WinVerifyTrust / pacman -Qo) and Tier 2 static PE/ELF entropy & import triage on active processes.\n\n\
 When you need a tool, respond ONLY with a single JSON object wrapped in <tool_call> tags:\n\
 <tool_call>{{\"tool\": \"<tool_name>\", \"arguments\": {{...}}}}</tool_call>\n\
 After receiving the tool result, answer the user concisely and accurately."
@@ -72,7 +81,6 @@ fn extract_json_candidate(raw: &str) -> Option<String> {
         }
     }
 
-    // Fallback: locate the first balanced JSON object `{ ... }`
     let open = raw.find('{')?;
     let mut depth = 0usize;
     let mut in_string = false;
@@ -174,6 +182,19 @@ fn parse_tool_value(val: &Value) -> Option<ToolCallRequest> {
                 .map(|k| k as usize);
             Some(ToolCallRequest::SearchEpisodicMemory { query_text, top_k })
         }
+        "get_habit_insights" => {
+            let top_n = args_obj
+                .get("top_n")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            Some(ToolCallRequest::GetHabitInsights { top_n })
+        }
+        "audit_running_apps" => {
+            let only_unverified = args_obj
+                .get("only_unverified")
+                .and_then(|v| v.as_bool());
+            Some(ToolCallRequest::AuditRunningApps { only_unverified })
+        }
         _ => None,
     }
 }
@@ -192,7 +213,7 @@ fn parse_priority(val: Option<&Value>) -> i32 {
     }
 }
 
-/// Executes a validated `ToolCallRequest` against `MemoryStore`.
+/// Executes a validated `ToolCallRequest` against `MemoryStore` and host security/telemetry subsystems.
 pub fn execute_tool_call(
     store: &mut MemoryStore,
     request: &ToolCallRequest,
@@ -292,6 +313,55 @@ pub fn execute_tool_call(
                 }
                 Err(err) => ToolExecutionResult {
                     tool: "search_episodic_memory".to_string(),
+                    ok: false,
+                    payload: json!({ "error": err.to_string() }),
+                },
+            }
+        }
+        ToolCallRequest::GetHabitInsights { top_n } => {
+            let n = top_n.unwrap_or(10).clamp(1, 50);
+            match store.query_top_habit_insights(n) {
+                Ok(habits) => {
+                    let best_hour = store.update_best_hours_from_habits().ok().flatten();
+                    let formatted: Vec<Value> = habits
+                        .into_iter()
+                        .map(|h| {
+                            json!({
+                                "id": h.id,
+                                "hour_of_day": h.hour_of_day,
+                                "app_name": h.app_name,
+                                "ema_productivity": (h.ema_productivity * 1000.0).round() / 1000.0,
+                                "sample_count": h.sample_count,
+                                "updated_at_utc": format_utc_ms(h.updated_at),
+                            })
+                        })
+                        .collect();
+                    ToolExecutionResult {
+                        tool: "get_habit_insights".to_string(),
+                        ok: true,
+                        payload: json!({
+                            "recommended_best_hour": best_hour,
+                            "insights": formatted,
+                        }),
+                    }
+                }
+                Err(err) => ToolExecutionResult {
+                    tool: "get_habit_insights".to_string(),
+                    ok: false,
+                    payload: json!({ "error": err.to_string() }),
+                },
+            }
+        }
+        ToolCallRequest::AuditRunningApps { only_unverified } => {
+            let filter_unverified = only_unverified.unwrap_or(false);
+            match audit_running_processes(filter_unverified, Some(store)) {
+                Ok(report) => ToolExecutionResult {
+                    tool: "audit_running_apps".to_string(),
+                    ok: true,
+                    payload: json!(report),
+                },
+                Err(err) => ToolExecutionResult {
+                    tool: "audit_running_apps".to_string(),
                     ok: false,
                     payload: json!({ "error": err.to_string() }),
                 },

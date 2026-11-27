@@ -1,58 +1,54 @@
 # Sentinel Core — Engineering Handoff Log
 
 ## Current Status
-- **Phase:** Phase 1 (Persistent Memory + Local LLM CLI Brain) — **Verified & Passing for `sentinel-proto`, `sentinel-memory`, and `sentinel-cli --no-default-features`**
+- **Phase:** Phase 2 (Passive Habit-Learning Telemetry & Dual-Tier Security Auditor) — **Implemented & Verified Across `sentinel-proto`, `sentinel-memory`, `sentinel-observer`, `sentinel-security`, and `sentinel-cli --no-default-features`**
 - **Target Triples:** `x86_64-pc-windows-msvc` (Windows 11) and `x86_64-unknown-linux-gnu` (Arch Linux)
-- **Toolchain Notes in Current Windows Environment:**
-  - `rustc 1.100.0`, `cargo 1.100.0`, `cmake 4.4.4`, and VS 2022 `cl.exe` (`14.44.35207`) are installed.
-  - Switched `sentinel-proto` from `protoc-bin-vendored` (32-bit `protoc.exe` failed with Windows DLL relocation `os error 623`) to pure-Rust `protox = "0.7"`.
-  - Full `llama-cpp-2` (`--features llm`) compilation requires `libclang.dll` (`LLVM` / VS "C++ Clang tools for Windows"), which is not yet installed on this host (`bindgen` fails with `Unable to find libclang`).
-  - Updated `crates/sentinel-cli/src/llm.rs` against the exact cached `llama-cpp-2 v0.1.161` API (`LlamaVocab::tokenize`, `LlamaVocab::is_eog`, `LlamaVocab::token_to_piece`, and chunked `n_batch` prompt decoding).
+- **Vault Schema Version:** `VAULT_SCHEMA_VERSION = 2` (backward-compatible reader for v1 snapshots)
 
 ## 1. Completed Files
 
-### Workspace Root
-- `Cargo.toml` — Workspace manifest (`sentinel-proto`, `sentinel-memory`, `sentinel-cli`) with pure-Rust `protox = "0.7"`.
-- `.gitignore` — Excludes `/target/`, host `*.db*`, `/usb_vault/`, and `/models/*.gguf`.
-- `ARCHITECTURE.md` — Module boundaries, zero-temp design, SQLite + `sqlite-vec` schema, sync protocol, and build commands.
-- `HANDOFF.md` — This handoff log.
-
-### `crates/sentinel-proto`
-- `crates/sentinel-proto/Cargo.toml` — `prost`, `prost-build`, `protox`.
-- `crates/sentinel-proto/proto/vault_sync.proto` — `VaultSnapshot`, `EpisodicMemoryRecord`, `TaskLedgerRecord`, `BehaviorTelemetryRecord`.
-- `crates/sentinel-proto/build.rs` — Compiles `.proto` in pure Rust using `protox::compile` + `prost_build::compile_fds`.
-- `crates/sentinel-proto/src/lib.rs` — Re-exports generated types, `VAULT_SCHEMA_VERSION`, `EMBEDDING_DIM = 384`.
+### Workspace & Protobuf
+- `Cargo.toml` — Added `crates/sentinel-observer` and `crates/sentinel-security` workspace members plus `goblin = "0.9"`, `sha2 = "0.10"`, `sysinfo = "0.34"`, `windows = "0.58"`.
+- `crates/sentinel-proto/proto/vault_sync.proto` & `src/lib.rs` — Extended `VaultSnapshot` with `HabitScoreRecord` and `SecurityBaselineRecord`; bumped `VAULT_SCHEMA_VERSION = 2`.
+- `ARCHITECTURE.md` & `HANDOFF.md` — Updated for Phase 2 architecture, schema, and tests.
 
 ### `crates/sentinel-memory`
-- `crates/sentinel-memory/Cargo.toml` — `rusqlite` (`bundled`), `sqlite-vec`, `zerocopy`, `prost`, `zstd`, `uuid`, `chrono`, `thiserror`.
-- `crates/sentinel-memory/src/error.rs` — `MemoryError` definitions.
-- `crates/sentinel-memory/src/paths.rs` — Windows (`%LOCALAPPDATA%\SentinelAI\memory.db`), Arch Linux (`~/.local/share/sentinel_ai/memory.db`), `<exe_dir>/usb_vault/vault_sync.bin.zst`, and `<exe_dir>/models/` resolvers.
-- `crates/sentinel-memory/src/embedding.rs` — Deterministic 384-dim L2-normalized feature-hashing embedder + dimension/finiteness validator.
-- `crates/sentinel-memory/src/models.rs` — Domain records (`EpisodicMemory`, `EpisodicSearchHit`, `TaskRecord`, `BehaviorTelemetry`, `SyncReport`) and flexible timestamp parser.
-- `crates/sentinel-memory/src/store.rs` — `MemoryStore` initializing `sqlite3_auto_extension(sqlite3_vec_init)`, `PRAGMA temp_store = MEMORY`, tables (`episodic_memory`, `episodic_memory_vec`, `task_ledger`, `behavior_telemetry`), CRUD, and KNN vector search.
-- `crates/sentinel-memory/src/sync.rs` — Zstd + Prost serialization, atomic USB-local temp staging, and bidirectional row-level `updated_at` reconciliation (`reconcile_with_vault`, `flush_store_to_vault`).
-- `crates/sentinel-memory/tests/usb_swap_sync.rs` — Cross-OS path tests and full Windows -> Arch -> Windows USB swap + conflict resolution integration test.
+- `src/models.rs`, `src/store.rs`, `src/sync.rs`, `src/lib.rs` — Added `habit_scores` and `security_baselines` SQLite tables, `query_top_habit_insights`, `update_best_hours_from_habits`, `upsert_security_baseline`, `list_security_baselines`, and bidirectional v2 reconciliation.
+- `tests/usb_swap_sync.rs` — Added Phase 2 `habit_scores` + `security_baselines` Arch -> Windows sync verification.
+
+### `crates/sentinel-observer`
+- `Cargo.toml`, `src/error.rs`, `src/lib.rs`
+- `src/sampler.rs` — Win32 foreground window & `GetLastInputInfo` idle sampler + Linux `hyprctl activewindow -j` sampler & parser with graceful fallback.
+- `src/learner.rs` — Heuristic productivity classifier + online EMA habit scorer updating `behavior_telemetry`, `habit_scores`, and `task_ledger.learned_best_hour`.
+- `src/collector.rs` — Background 30-second sampling thread (`ObserverHandle`) skipping idle > 180s and joining cleanly on shutdown.
+- `tests/habit_learning.rs` — Hyprland JSON parsing, idle-skip + EMA + `learned_best_hour` propagation, and background collector lifecycle tests.
+
+### `crates/sentinel-security`
+- `Cargo.toml`, `src/error.rs`, `src/lib.rs`
+- `src/entropy.rs` — Shannon entropy (`0..8`) and streaming SHA-256 hex digest.
+- `src/provenance.rs` — Windows `WinVerifyTrust` Authenticode verifier (`WTD_STATEACTION_VERIFY` + `WTD_STATEACTION_CLOSE`), Linux `pacman -Qo` parser/verifier, and high-risk path flagging (`AppData\Local\Temp`, `Downloads`, `/tmp`, `/dev/shm`, `/var/tmp`).
+- `src/static_triage.rs` — `goblin` PE/ELF header parser (section entropy & suspicious imports) and `RiskScorer` trait (`HeuristicRiskScorer` default, ready for `ort` ONNX drop-in).
+- `src/auditor.rs` — Live process enumerator (`sysinfo`) with per-binary cache and `security_baselines` persistence.
+- `tests/triage_and_provenance.rs` — Entropy bounds, suspicious path + `pacman -Qo` parsing, live test-binary PE/ELF triage, and live OS process audit tests.
 
 ### `crates/sentinel-cli`
-- `crates/sentinel-cli/Cargo.toml` — `clap`, `ctrlc` (`termination`), `llama-cpp-2` (default `llm` feature), `serde_json`, `sentinel-memory`.
-- `crates/sentinel-cli/src/tools.rs` — System prompt, flexible JSON tool parser (`<tool_call>`, fenced JSON, raw JSON), and executor for `upsert_task`, `query_schedule`, `search_episodic_memory`.
-- `crates/sentinel-cli/src/llm.rs` — `InferenceEngine` trait and `LlamaCppEngine` (`mmap`-enabled GGUF loading, `LlamaVocab` tokenization/detokenization, chunked `n_batch` prompt decode, ChatML fallback).
-- `crates/sentinel-cli/src/brain.rs` — Multi-hop conversational & tool execution loop recording episodic summaries.
-- `crates/sentinel-cli/src/signals.rs` — `ShutdownGuard` handling `SIGINT`/`SIGTERM`/Windows console close events to flush `vault_sync.bin.zst` cleanly.
-- `crates/sentinel-cli/src/main.rs` — CLI entrypoint supporting `--resume`, `--model`, `--db-path`, `--vault-path`, `--prompt`, `--memory-only`, and interactive REPL commands (`/sync`, `/tasks`, `/memories`, `/tool`, `/exit`).
-- `crates/sentinel-cli/tests/tool_router.rs` — Tool parser tests and multi-hop scripted engine integration test.
+- `Cargo.toml`, `src/signals.rs`, `src/tools.rs`, `src/main.rs` — Added `get_habit_insights(top_n)` and `audit_running_apps(only_unverified)` LLM tools, `/habits` and `/audit` REPL commands, and background `ObserverHandle` startup/teardown.
+- `tests/tool_router.rs` — Updated to parse and execute all 5 Phase 1 + Phase 2 tools.
 
-## 2. Passing / Failing Tests
-- `cargo test --offline -p sentinel-memory`: **PASSED (2/2)**
-  - `resolves_cross_os_host_and_usb_paths` — ok
-  - `simulates_windows_to_arch_linux_usb_swap_and_conflict_resolution` — ok
+## 2. Passing / Blocked Test Results
+- `cargo test --offline -p sentinel-proto -p sentinel-memory -p sentinel-observer -p sentinel-security`: **PASSED (9/9)**
+  - `sentinel-memory` (`tests/usb_swap_sync.rs`): **2 passed, 0 failed**
+  - `sentinel-observer` (`tests/habit_learning.rs`): **3 passed, 0 failed**
+  - `sentinel-security` (`tests/triage_and_provenance.rs`): **4 passed, 0 failed**
 - `cargo test --offline -p sentinel-cli --no-default-features`: **PASSED (2/2)**
-  - `parses_tool_call_variants` — ok
-  - `runs_multi_hop_tool_calling_loop_against_memory_store` — ok
-- `sentinel-cli` binary smoke test (`--resume --memory-only` with `/tool upsert_task`, `/tasks pending`, `/exit`): **PASSED** (verified SQLite 3.49.1, `sqlite-vec` v0.1.9, and `usb_vault/vault_sync.bin.zst` persistence).
-- `cargo check --workspace` (default `llm` feature / `llama-cpp-sys-2`): **BLOCKED ON HOST** (`Unable to find libclang: clang.dll / libclang.dll`; install LLVM or VS Clang component and set `LIBCLANG_PATH` if needed).
+  - `sentinel-cli` (`tests/tool_router.rs`): **2 passed, 0 failed**
+- `cargo test --workspace --offline` (default `llm` feature / `llama-cpp-sys-2 v0.1.161`): **BLOCKED INSIDE SANDBOX** — CMake configuration succeeds with `LIBCLANG_PATH=C:\Program Files\LLVM\bin`, but `llama-cpp-sys-2`'s `MSBuild` C++ build fails inside the sandbox (`error C1902: Program database manager mismatch` / parallel `--parallel 20` node restriction).
 
 ## 3. Exact Next Tasks for Resuming Agent
-1. Install LLVM / `libclang.dll` on Windows (`winget install LLVM.LLVM` or VS Installer -> "C++ Clang tools for Windows") and ensure `LIBCLANG_PATH` points to its `bin` directory.
-2. Run `cargo check --workspace` and `cargo test --workspace` to compile and verify `llama-cpp-2` bindings end-to-end.
-3. Smoke-test `sentinel-cli --resume --model ./models/qwen2.5-3b-instruct-q4_k_m.gguf` with live GGUF weights and verify Ctrl+C / `SIGINT` flush to `usb_vault/vault_sync.bin.zst`.
+1. In an unsandboxed Windows shell (with `LIBCLANG_PATH=C:\Program Files\LLVM\bin`) or Arch Linux shell, run:
+   ```bash
+   cargo test --workspace --offline
+   ```
+   to verify `sentinel-cli` with the default `llm` feature (`llama-cpp-2`).
+2. Test `sentinel-cli --resume` on Arch Linux under Hyprland to confirm live `hyprctl activewindow -j` and `pacman -Qo` execution.
+3. Optional Phase 3 prep: implement an `ort` (ONNX Runtime) `RiskScorer` in `crates/sentinel-security/src/static_triage.rs`.

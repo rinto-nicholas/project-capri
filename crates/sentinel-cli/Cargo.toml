@@ -15,5 +15,7 @@ clap.workspace = true
 ctrlc.workspace = true
 llama-cpp-2 = { workspace = true, optional = true }
 sentinel-memory = { path = "../sentinel-memory" }
+sentinel-observer = { path = "../sentinel-observer" }
+sentinel-security = { path = "../sentinel-security" }
 serde.workspace = true
 serde_json.workspace = true

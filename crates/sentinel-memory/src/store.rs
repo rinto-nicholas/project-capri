@@ -735,6 +735,104 @@ fn upsert_telemetry_in_tx(
     Ok(())
 }
 
+fn map_habit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HabitScore> {
+    let count: i64 = row.get(4)?;
+    Ok(HabitScore {
+        id: row.get(0)?,
+        hour_of_day: row.get(1)?,
+        app_name: row.get(2)?,
+        ema_productivity: row.get(3)?,
+        sample_count: count.max(0) as u64,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn upsert_habit_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    record: &HabitScore,
+) -> Result<(), MemoryError> {
+    tx.execute(
+        "
+        INSERT INTO habit_scores (id, hour_of_day, app_name, ema_productivity, sample_count, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(id) DO UPDATE SET
+            hour_of_day = excluded.hour_of_day,
+            app_name = excluded.app_name,
+            ema_productivity = excluded.ema_productivity,
+            sample_count = excluded.sample_count,
+            updated_at = excluded.updated_at
+        ",
+        params![
+            record.id,
+            record.hour_of_day,
+            record.app_name,
+            record.ema_productivity,
+            record.sample_count as i64,
+            record.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn map_security_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SecurityBaseline> {
+    let verified: i64 = row.get(4)?;
+    let suspicious_count: i64 = row.get(8)?;
+    Ok(SecurityBaseline {
+        exe_sha256: row.get(0)?,
+        app_name: row.get(1)?,
+        exe_path: row.get(2)?,
+        os_source: row.get(3)?,
+        provenance_verified: verified != 0,
+        provenance_reason: row.get(5)?,
+        risk_score: row.get(6)?,
+        max_section_entropy: row.get(7)?,
+        suspicious_import_count: suspicious_count.max(0) as u32,
+        last_seen_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn upsert_security_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    record: &SecurityBaseline,
+) -> Result<(), MemoryError> {
+    tx.execute(
+        "
+        INSERT INTO security_baselines (
+            exe_sha256, app_name, exe_path, os_source, provenance_verified,
+            provenance_reason, risk_score, max_section_entropy,
+            suspicious_import_count, last_seen_at, updated_at
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        ON CONFLICT(exe_sha256) DO UPDATE SET
+            app_name = excluded.app_name,
+            exe_path = excluded.exe_path,
+            os_source = excluded.os_source,
+            provenance_verified = excluded.provenance_verified,
+            provenance_reason = excluded.provenance_reason,
+            risk_score = excluded.risk_score,
+            max_section_entropy = excluded.max_section_entropy,
+            suspicious_import_count = excluded.suspicious_import_count,
+            last_seen_at = excluded.last_seen_at,
+            updated_at = excluded.updated_at
+        ",
+        params![
+            record.exe_sha256,
+            record.app_name,
+            record.exe_path,
+            record.os_source,
+            if record.provenance_verified { 1i64 } else { 0i64 },
+            record.provenance_reason,
+            record.risk_score,
+            record.max_section_entropy,
+            record.suspicious_import_count as i64,
+            record.last_seen_at,
+            record.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
 fn bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>, MemoryError> {
     let expected_bytes = EMBEDDING_DIM * std::mem::size_of::<f32>();
     if bytes.len() != expected_bytes {

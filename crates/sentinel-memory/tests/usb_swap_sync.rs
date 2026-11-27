@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use sentinel_memory::{
     embed_text_384, read_vault_snapshot, reconcile_with_vault, resolve_linux_db_path,
     resolve_windows_db_path, usb_vault_path_from_base, BehaviorTelemetry, EpisodicMemory,
-    MemoryStore, TaskRecord,
+    HabitScore, MemoryStore, SecurityBaseline, TaskRecord,
 };
 
 struct TempTestDir {
@@ -250,4 +250,54 @@ fn simulates_windows_to_arch_linux_usb_swap_and_conflict_resolution() {
     assert_eq!(win_hits.len(), 2);
     assert_eq!(win_hits[0].os_source, "linux");
     assert!(win_hits[0].summary.contains("Hyprland"));
+
+    // --- Phase D: Verify Phase 2 habit_scores + security_baselines v2 sync ---
+    arch_store
+        .upsert_habit_score(&HabitScore {
+            id: HabitScore::canonical_id(9, "nvim"),
+            hour_of_day: 9,
+            app_name: "nvim".to_string(),
+            ema_productivity: 0.94,
+            sample_count: 18,
+            updated_at: 3_000,
+        })
+        .expect("upsert arch habit");
+
+    arch_store
+        .upsert_security_baseline(&SecurityBaseline {
+            exe_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_string(),
+            app_name: "unknown_dropper".to_string(),
+            exe_path: "/tmp/unknown_dropper".to_string(),
+            os_source: "linux".to_string(),
+            provenance_verified: false,
+            provenance_reason: "unowned by any pacman package".to_string(),
+            risk_score: 0.85,
+            max_section_entropy: 7.75,
+            suspicious_import_count: 3,
+            last_seen_at: 3_100,
+            updated_at: 3_100,
+        })
+        .expect("upsert arch security baseline");
+
+    let arch_p2_sync = reconcile_with_vault(&mut arch_store, &vault_path, "linux")
+        .expect("arch phase 2 flush");
+    assert_eq!(arch_p2_sync.total_vault_records_written, 7);
+
+    let win_p2_resume = reconcile_with_vault(&mut win_store, &vault_path, "windows")
+        .expect("windows phase 2 resume");
+    assert_eq!(win_p2_resume.habits_pulled_from_vault, 1);
+    assert_eq!(win_p2_resume.security_pulled_from_vault, 1);
+
+    let win_habits = win_store
+        .query_top_habit_insights(5)
+        .expect("query synced habits");
+    assert_eq!(win_habits[0].app_name, "nvim");
+    assert_eq!(win_habits[0].hour_of_day, 9);
+
+    let win_baselines = win_store
+        .list_security_baselines()
+        .expect("query synced baselines");
+    assert_eq!(win_baselines.len(), 1);
+    assert!(!win_baselines[0].provenance_verified);
 }

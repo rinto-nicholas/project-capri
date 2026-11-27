@@ -1,4 +1,4 @@
-# Sentinel Core — Architecture (Phase 1)
+# Sentinel Core — Architecture (Phase 1 & Phase 2)
 
 Sentinel Core is a cross-platform, zero-installation portable AI workspace targeting **Windows 11 (`x86_64-pc-windows-msvc`)** and **Arch Linux (`x86_64-unknown-linux-gnu`)**. All compiled binaries and GGUF model weights reside on a portable exFAT USB drive (`/SentinelUSB/`), while host-local persistent SQLite state and portable USB sync archives reconcile bidirectionally.
 
@@ -10,7 +10,7 @@ sentinel-core/
 ├── ARCHITECTURE.md                    # System design, schema, build instructions
 ├── HANDOFF.md                         # Milestone log & next-step resumption state
 └── crates/
-    ├── sentinel-proto/                # Protobuf schema + build.rs (prost + pure-Rust protox)
+    ├── sentinel-proto/                # Protobuf v2 schema + build.rs (prost + pure-Rust protox)
     │   ├── build.rs
     │   ├── proto/vault_sync.proto
     │   └── src/lib.rs
@@ -19,22 +19,41 @@ sentinel-core/
     │   │   ├── embedding.rs           # Deterministic 384-dim L2-normalized feature-hash embedder
     │   │   ├── error.rs               # MemoryError enum
     │   │   ├── lib.rs
-    │   │   ├── models.rs              # Domain structs & UTC ms timestamp helpers
+    │   │   ├── models.rs              # Domain structs (incl. HabitScore, SecurityBaseline)
     │   │   ├── paths.rs               # Windows LocalAppData / Arch XDG + USB vault resolvers
-    │   │   ├── store.rs               # MemoryStore (rusqlite + sqlite-vec vec0)
-    │   │   └── sync.rs                # Zstd + Prost atomic vault read/write & --resume merge
+    │   │   ├── store.rs               # MemoryStore (rusqlite + sqlite-vec vec0 + 5 tables)
+    │   │   └── sync.rs                # Zstd + Prost v2 atomic vault read/write & --resume merge
     │   └── tests/
-    │       └── usb_swap_sync.rs       # Windows <-> Arch Linux USB swap & conflict tests
-    └── sentinel-cli/                  # Local LLM REPL, JSON tool router, signal flush
+    │       └── usb_swap_sync.rs       # Windows <-> Arch Linux USB swap & v2 sync tests
+    ├── sentinel-observer/             # Phase 2: Passive foreground/idle sampler & EMA learner
+    │   ├── src/
+    │   │   ├── collector.rs           # Background 30s sampling thread (skips when idle > 180s)
+    │   │   ├── error.rs               # ObserverError enum
+    │   │   ├── learner.rs             # Productivity classifier + online EMA habit scorer
+    │   │   ├── lib.rs
+    │   │   └── sampler.rs             # Win32 (GetForegroundWindow/GetLastInputInfo) & hyprctl -j
+    │   └── tests/
+    │       └── habit_learning.rs      # Hyprland JSON, idle-skip, EMA, & collector tests
+    ├── sentinel-security/             # Phase 2: Dual-tier provenance & static PE/ELF auditor
+    │   ├── src/
+    │   │   ├── auditor.rs             # Process enumerator (sysinfo), cache, & baseline persistence
+    │   │   ├── entropy.rs             # Shannon entropy (0..8) & SHA-256 identity
+    │   │   ├── error.rs               # SecurityError enum
+    │   │   ├── lib.rs
+    │   │   ├── provenance.rs          # WinVerifyTrust (Win) / pacman -Qo (Arch) + path checks
+    │   │   └── static_triage.rs       # goblin PE/ELF parser + RiskScorer hook (ONNX-ready)
+    │   └── tests/
+    │       └── triage_and_provenance.rs
+    └── sentinel-cli/                  # Local LLM REPL, 5-tool JSON router, signal flush
         ├── src/
         │   ├── brain.rs               # Multi-hop conversational + tool execution loop
         │   ├── lib.rs
         │   ├── llm.rs                 # InferenceEngine trait + llama-cpp-2 mmap backend
-        │   ├── main.rs                # Clap CLI (--resume, --model, --memory-only, REPL)
+        │   ├── main.rs                # Clap CLI (--resume, --no-observer, --memory-only, REPL)
         │   ├── signals.rs             # SIGINT / SIGTERM / Windows Console Ctrl flush guard
-        │   └── tools.rs               # JSON tool parser & executor (3 Phase 1 tools)
+        │   └── tools.rs               # JSON tool parser & executor (5 Phase 1 + Phase 2 tools)
         └── tests/
-            └── tool_router.rs         # Multi-hop tool-calling integration tests
+            └── tool_router.rs         # Multi-hop tool-calling & security/habit integration tests
 ```
 
 ## 2. Zero-Temp Portable Constraints
@@ -45,7 +64,7 @@ sentinel-core/
   - Atomic vault writes stage into `<usb_vault>/.vault_sync.bin.zst.tmp` on the USB volume itself before `std::fs::rename` replaces `vault_sync.bin.zst`.
   - GGUF weights load via `LlamaModelParams::default().with_use_mmap(true)` directly from `<exe_dir>/models/<model>.gguf` into volatile host RAM.
 
-## 3. Dual-Layer Hybrid Memory & Schema
+## 3. Dual-Layer Hybrid Memory & Schema (`VAULT_SCHEMA_VERSION = 2`)
 
 ### Host Store Path Resolution (`sentinel_memory::paths`)
 - **Windows 11:** `%LOCALAPPDATA%\SentinelAI\memory.db` (fallback: `%USERPROFILE%\AppData\Local\SentinelAI\memory.db`).
@@ -53,77 +72,58 @@ sentinel-core/
 - **Portable USB Archive:** `<exe_dir>/usb_vault/vault_sync.bin.zst`.
 
 ### SQLite + `sqlite-vec` Schema (`sentinel_memory::store`)
-- `episodic_memory`:
-  - `id TEXT PRIMARY KEY` (UUID v4 — prevents cross-OS primary key collisions)
-  - `timestamp INTEGER NOT NULL` (UTC epoch ms)
-  - `os_source TEXT NOT NULL` (`"windows"` | `"linux"`)
-  - `summary TEXT NOT NULL`
-  - `embedding BLOB NOT NULL` (384 x little-endian `f32` = 1536 bytes)
-  - `updated_at INTEGER NOT NULL` (UTC epoch ms)
-- `episodic_memory_vec` (`vec0` virtual table):
-  - `embedding float[384]`, keyed by `episodic_memory.rowid`.
-- `task_ledger`:
-  - `id TEXT PRIMARY KEY` (UUID v4)
-  - `title TEXT NOT NULL`
-  - `due_timestamp INTEGER` (nullable UTC epoch ms)
-  - `priority INTEGER NOT NULL DEFAULT 2` (`1..=4`)
-  - `status TEXT NOT NULL DEFAULT 'pending'`
-  - `learned_best_hour INTEGER` (nullable `0..=23`)
-  - `updated_at INTEGER NOT NULL` (UTC epoch ms)
-- `behavior_telemetry`:
-  - `id TEXT PRIMARY KEY` (UUID v4)
-  - `window_class TEXT NOT NULL`
-  - `app_name TEXT NOT NULL`
-  - `duration_sec INTEGER NOT NULL`
-  - `productive_score REAL NOT NULL`
-  - `recorded_at INTEGER NOT NULL` (UTC epoch ms)
+- `episodic_memory`: `id TEXT PRIMARY KEY`, `timestamp INTEGER`, `os_source TEXT`, `summary TEXT`, `embedding BLOB`, `updated_at INTEGER`
+- `episodic_memory_vec` (`vec0` virtual table): `embedding float[384]`, keyed by `episodic_memory.rowid`.
+- `task_ledger`: `id TEXT PRIMARY KEY`, `title TEXT`, `due_timestamp INTEGER`, `priority INTEGER`, `status TEXT`, `learned_best_hour INTEGER`, `updated_at INTEGER`
+- `behavior_telemetry`: `id TEXT PRIMARY KEY`, `window_class TEXT`, `app_name TEXT`, `duration_sec INTEGER`, `productive_score REAL`, `recorded_at INTEGER`
+- `habit_scores` *(Phase 2)*: `id TEXT PRIMARY KEY` (`"{hour:02}::{app}"`), `hour_of_day INTEGER`, `app_name TEXT`, `ema_productivity REAL`, `sample_count INTEGER`, `updated_at INTEGER`
+- `security_baselines` *(Phase 2)*: `exe_sha256 TEXT PRIMARY KEY`, `app_name TEXT`, `exe_path TEXT`, `os_source TEXT`, `provenance_verified INTEGER`, `provenance_reason TEXT`, `risk_score REAL`, `max_section_entropy REAL`, `suspicious_import_count INTEGER`, `last_seen_at INTEGER`, `updated_at INTEGER`
 
 ### Bidirectional Reconciliation (`--resume`)
-1. Reads `vault_sync.bin.zst` (Zstd decompress -> Prost decode `VaultSnapshot`).
-2. Compares rows by `id` using `updated_at` UTC epoch milliseconds (`recorded_at` for `behavior_telemetry`).
+1. Reads `vault_sync.bin.zst` (Zstd decompress -> Prost decode `VaultSnapshot`, accepting schema v1 and v2).
+2. Compares rows by primary key (`id` or `exe_sha256`) using `updated_at` UTC epoch milliseconds (`recorded_at` for `behavior_telemetry`).
 3. Newer Vault rows are applied inside an atomic SQLite transaction (updating both `episodic_memory` and `episodic_memory_vec`).
-4. Newer Host rows are merged into the outgoing `VaultSnapshot` and atomically written back to `vault_sync.bin.zst`.
+4. Newer Host rows are merged into the outgoing v2 `VaultSnapshot` and atomically written back to `vault_sync.bin.zst`.
 
-## 4. In-RAM LLM & JSON Tool Router (`sentinel-cli`)
+## 4. Passive Telemetry & Dual-Tier Security Subsystems (Phase 2)
+
+- **Passive Observer (`sentinel-observer`):**
+  - **Windows:** Uses `GetForegroundWindow`, `GetWindowThreadProcessId`, `QueryFullProcessImageNameW`, `GetWindowTextW`, `GetClassNameW`, and `GetLastInputInfo` + `GetTickCount`.
+  - **Arch Linux:** Invokes `hyprctl activewindow -j` (with `/proc/<pid>/comm` resolution and graceful fallback outside Hyprland).
+  - **Collector & Online EMA Learner:** Samples every 30s (`DEFAULT_SAMPLE_INTERVAL_SECS = 30`), skips when `idle_secs > 180`, logs `behavior_telemetry`, updates `habit_scores` EMA (`alpha = 0.25`), and updates `task_ledger.learned_best_hour`.
+- **Security Auditor (`sentinel-security`):**
+  - **Tier 1 (Provenance):** Enumerates active processes (`sysinfo`), verifies Authenticode (`WinVerifyTrust` + `WTD_STATEACTION_CLOSE`) on Windows and package ownership (`pacman -Qo`) on Arch Linux, and flags binaries running from `AppData\Local\Temp`, `Downloads`, `/tmp`, `/dev/shm`, or `/var/tmp`.
+  - **Tier 2 (Static Triage + Scoring Hook):** Parses PE/ELF headers (`goblin`) for section Shannon entropy (`>= 7.2` high-entropy alert), suspicious imports/symbols, and SHA-256 identity. Exposes `RiskScorer` trait (`HeuristicRiskScorer` default) ready for drop-in `ort` (ONNX Runtime) model scoring.
+
+## 5. In-RAM LLM & 5-Tool JSON Router (`sentinel-cli`)
 
 - **Model Loading:** `llama-cpp-2` (`LlamaModelParams::with_use_mmap(true)`), targeting `qwen2.5-3b-instruct-q4_k_m.gguf` under `<exe_dir>/models/`.
 - **Supported Tools:**
   1. `upsert_task(title, due_timestamp, priority)`
   2. `query_schedule(filter_status)`
   3. `search_episodic_memory(query_text, top_k)`
-- **Graceful Signal Flush:** `ctrlc` (with `termination` feature) intercepts `SIGINT`, `SIGTERM`, `SIGHUP`, and Windows `CTRL_C_EVENT` / `CTRL_CLOSE_EVENT` / `CTRL_SHUTDOWN_EVENT`, flushes reconciled state to `vault_sync.bin.zst`, drops SQLite & LLM handles, and exits cleanly.
+  4. `get_habit_insights(top_n)`
+  5. `audit_running_apps(only_unverified)`
+- **Graceful Signal Flush:** `ctrlc` (`termination` feature) intercepts `SIGINT`, `SIGTERM`, `SIGHUP`, and Windows console events, stops the observer thread, flushes reconciled state to `vault_sync.bin.zst`, drops SQLite & LLM handles, and exits cleanly.
 
-## 5. Build & Verification Commands
+## 6. Build & Verification Commands
 
 ### Prerequisites
 - **Rust toolchain:** `rustup` + `cargo` (edition 2021, stable)
-- **Windows 11 (`x86_64-pc-windows-msvc`):** Visual Studio Build Tools (C++ workload + CMake) and LLVM/Clang (`libclang.dll` on `PATH` or `LIBCLANG_PATH`) for `llama-cpp-2` / `llama-cpp-sys-2` (`bindgen`).
+- **Windows 11 (`x86_64-pc-windows-msvc`):** Visual Studio Build Tools (C++ workload + CMake) and LLVM/Clang (`LIBCLANG_PATH` pointing to directory with `libclang.dll`) for `llama-cpp-2` / `llama-cpp-sys-2`.
 - **Arch Linux (`x86_64-unknown-linux-gnu`):** `base-devel`, `cmake`, `clang` (`pacman -S base-devel cmake clang`).
-- **Protobuf compiler:** Compiled in pure Rust via `protox` in `sentinel-proto/build.rs` (zero external `protoc` binary required, avoiding Windows 32-bit DLL relocation errors).
+- **Protobuf compiler:** Pure-Rust `protox` in `sentinel-proto/build.rs`.
 
 ### Commands
 ```bash
-# Type-check entire workspace (including llama-cpp-2 bindings)
+# Type-check & test entire workspace (requires LIBCLANG_PATH on Windows)
 cargo check --workspace
-
-# Run all unit and cross-OS integration tests
 cargo test --workspace
 
-# Run memory-only / tool-router checks without compiling llama.cpp C++ bindings
-cargo test -p sentinel-memory
+# Run memory, observer, security, and CLI router tests without compiling llama.cpp C++ bindings
+cargo test -p sentinel-proto -p sentinel-memory -p sentinel-observer -p sentinel-security
 cargo test -p sentinel-cli --no-default-features
 
 # Build portable release binary for USB deployment (/SentinelUSB/)
 cargo build --release -p sentinel-cli
-```
-
-### USB Deployment Layout (`/SentinelUSB/`)
-```text
-/SentinelUSB/
-├── sentinel-cli.exe                   # Windows 11 binary
-├── sentinel-cli                       # Arch Linux ELF binary
-├── models/
-│   └── qwen2.5-3b-instruct-q4_k_m.gguf
-└── usb_vault/
-    └── vault_sync.bin.zst             # Created/updated automatically
 ```

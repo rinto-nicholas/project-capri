@@ -5,13 +5,16 @@ use std::path::Path;
 
 use prost::Message;
 use sentinel_proto::{
-    BehaviorTelemetryRecord, EpisodicMemoryRecord, TaskLedgerRecord, VaultSnapshot,
-    VAULT_SCHEMA_VERSION,
+    BehaviorTelemetryRecord, EpisodicMemoryRecord, HabitScoreRecord, SecurityBaselineRecord,
+    TaskLedgerRecord, VaultSnapshot, VAULT_SCHEMA_VERSION,
 };
 
 use crate::embedding::validate_embedding;
 use crate::error::MemoryError;
-use crate::models::{now_utc_ms, BehaviorTelemetry, EpisodicMemory, SyncReport, TaskRecord};
+use crate::models::{
+    now_utc_ms, BehaviorTelemetry, EpisodicMemory, HabitScore, SecurityBaseline, SyncReport,
+    TaskRecord,
+};
 use crate::store::MemoryStore;
 
 /// Zstandard compression level used for `vault_sync.bin.zst`.
@@ -69,13 +72,14 @@ pub fn write_vault_snapshot(vault_path: &Path, snapshot: &VaultSnapshot) -> Resu
 /// SQLite `MemoryStore` and `./usb_vault/vault_sync.bin.zst`:
 /// 1. Newer records in `vault_sync.bin.zst` are upserted into the host SQLite store.
 /// 2. Newer (or host-only) records in SQLite are merged into the outgoing `VaultSnapshot`.
-/// 3. The converged `VaultSnapshot` is written atomically back to `vault_path`.
+/// 3. The converged `VaultSnapshot` (schema v2) is written atomically back to `vault_path`.
 pub fn reconcile_with_vault(
     store: &mut MemoryStore,
     vault_path: &Path,
     local_os: &str,
 ) -> Result<SyncReport, MemoryError> {
-    let (host_episodic, host_tasks, host_telemetry) = store.export_all()?;
+    let (host_episodic, host_tasks, host_telemetry, host_habits, host_baselines) =
+        store.export_all()?;
     let maybe_vault = read_vault_snapshot(vault_path)?;
 
     let mut report = SyncReport {
@@ -83,7 +87,6 @@ pub fn reconcile_with_vault(
         ..Default::default()
     };
 
-    // Index host records by primary key (`id`).
     let mut merged_episodic: BTreeMap<String, EpisodicMemory> = host_episodic
         .into_iter()
         .map(|rec| (rec.id.clone(), rec))
@@ -96,15 +99,25 @@ pub fn reconcile_with_vault(
         .into_iter()
         .map(|rec| (rec.id.clone(), rec))
         .collect();
+    let mut merged_habits: BTreeMap<String, HabitScore> = host_habits
+        .into_iter()
+        .map(|rec| (rec.id.clone(), rec))
+        .collect();
+    let mut merged_baselines: BTreeMap<String, SecurityBaseline> = host_baselines
+        .into_iter()
+        .map(|rec| (rec.exe_sha256.clone(), rec))
+        .collect();
 
     let mut host_episodic_updates = Vec::new();
     let mut host_task_updates = Vec::new();
     let mut host_telemetry_updates = Vec::new();
+    let mut host_habit_updates = Vec::new();
+    let mut host_baseline_updates = Vec::new();
 
     if let Some(snapshot) = maybe_vault {
-        if snapshot.schema_version != VAULT_SCHEMA_VERSION {
+        if snapshot.schema_version != 1 && snapshot.schema_version != VAULT_SCHEMA_VERSION {
             return Err(MemoryError::InvalidSnapshot(format!(
-                "unsupported vault schema_version {} (expected {})",
+                "unsupported vault schema_version {} (expected 1 or {})",
                 snapshot.schema_version, VAULT_SCHEMA_VERSION
             )));
         }
@@ -200,13 +213,79 @@ pub fn reconcile_with_vault(
                 }
             }
         }
+
+        // 4. Reconcile habit_scores by `updated_at` UTC timestamp
+        for v_habit in snapshot.habit_scores {
+            let incoming = HabitScore {
+                id: v_habit.id,
+                hour_of_day: v_habit.hour_of_day,
+                app_name: v_habit.app_name,
+                ema_productivity: v_habit.ema_productivity,
+                sample_count: v_habit.sample_count,
+                updated_at: v_habit.updated_at,
+            };
+
+            match merged_habits.get(&incoming.id) {
+                Some(existing) => {
+                    if incoming.updated_at > existing.updated_at {
+                        report.conflicts_vault_won += 1;
+                        report.habits_pulled_from_vault += 1;
+                        host_habit_updates.push(incoming.clone());
+                        merged_habits.insert(incoming.id.clone(), incoming);
+                    } else if existing.updated_at > incoming.updated_at {
+                        report.conflicts_host_won += 1;
+                    }
+                }
+                None => {
+                    report.habits_pulled_from_vault += 1;
+                    host_habit_updates.push(incoming.clone());
+                    merged_habits.insert(incoming.id.clone(), incoming);
+                }
+            }
+        }
+
+        // 5. Reconcile security_baselines by `exe_sha256` & `updated_at`
+        for v_sec in snapshot.security_baselines {
+            let incoming = SecurityBaseline {
+                exe_sha256: v_sec.exe_sha256,
+                app_name: v_sec.app_name,
+                exe_path: v_sec.exe_path,
+                os_source: v_sec.os_source,
+                provenance_verified: v_sec.provenance_verified,
+                provenance_reason: v_sec.provenance_reason,
+                risk_score: v_sec.risk_score,
+                max_section_entropy: v_sec.max_section_entropy,
+                suspicious_import_count: v_sec.suspicious_import_count,
+                last_seen_at: v_sec.last_seen_at,
+                updated_at: v_sec.updated_at,
+            };
+
+            match merged_baselines.get(&incoming.exe_sha256) {
+                Some(existing) => {
+                    if incoming.updated_at > existing.updated_at {
+                        report.conflicts_vault_won += 1;
+                        report.security_pulled_from_vault += 1;
+                        host_baseline_updates.push(incoming.clone());
+                        merged_baselines.insert(incoming.exe_sha256.clone(), incoming);
+                    } else if existing.updated_at > incoming.updated_at {
+                        report.conflicts_host_won += 1;
+                    }
+                }
+                None => {
+                    report.security_pulled_from_vault += 1;
+                    host_baseline_updates.push(incoming.clone());
+                    merged_baselines.insert(incoming.exe_sha256.clone(), incoming);
+                }
+            }
+        }
     }
 
-    // Apply all incoming Vault records to Host SQLite atomically
     store.apply_reconciled_writes(
         &host_episodic_updates,
         &host_task_updates,
         &host_telemetry_updates,
+        &host_habit_updates,
+        &host_baseline_updates,
     )?;
 
     report.episodic_kept_from_host =
@@ -215,8 +294,15 @@ pub fn reconcile_with_vault(
         merged_tasks.len().saturating_sub(report.tasks_pulled_from_vault);
     report.telemetry_kept_from_host =
         merged_telemetry.len().saturating_sub(report.telemetry_pulled_from_vault);
-    report.total_vault_records_written =
-        merged_episodic.len() + merged_tasks.len() + merged_telemetry.len();
+    report.habits_kept_from_host =
+        merged_habits.len().saturating_sub(report.habits_pulled_from_vault);
+    report.security_kept_from_host =
+        merged_baselines.len().saturating_sub(report.security_pulled_from_vault);
+    report.total_vault_records_written = merged_episodic.len()
+        + merged_tasks.len()
+        + merged_telemetry.len()
+        + merged_habits.len()
+        + merged_baselines.len();
 
     let out_snapshot = VaultSnapshot {
         schema_version: VAULT_SCHEMA_VERSION,
@@ -254,6 +340,33 @@ pub fn reconcile_with_vault(
                 duration_sec: b.duration_sec,
                 productive_score: b.productive_score,
                 recorded_at: b.recorded_at,
+            })
+            .collect(),
+        habit_scores: merged_habits
+            .into_values()
+            .map(|h| HabitScoreRecord {
+                id: h.id,
+                hour_of_day: h.hour_of_day,
+                app_name: h.app_name,
+                ema_productivity: h.ema_productivity,
+                sample_count: h.sample_count,
+                updated_at: h.updated_at,
+            })
+            .collect(),
+        security_baselines: merged_baselines
+            .into_values()
+            .map(|s| SecurityBaselineRecord {
+                exe_sha256: s.exe_sha256,
+                app_name: s.app_name,
+                exe_path: s.exe_path,
+                os_source: s.os_source,
+                provenance_verified: s.provenance_verified,
+                provenance_reason: s.provenance_reason,
+                risk_score: s.risk_score,
+                max_section_entropy: s.max_section_entropy,
+                suspicious_import_count: s.suspicious_import_count,
+                last_seen_at: s.last_seen_at,
+                updated_at: s.updated_at,
             })
             .collect(),
     };

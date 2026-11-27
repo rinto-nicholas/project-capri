@@ -16,7 +16,7 @@ pub use embedding::{embed_text_384, validate_embedding};
 pub use error::MemoryError;
 pub use models::{
     format_utc_ms, now_utc_ms, parse_flexible_timestamp_ms, BehaviorTelemetry, EpisodicMemory,
-    EpisodicSearchHit, SyncReport, TaskRecord,
+    EpisodicSearchHit, HabitScore, SecurityBaseline, SyncReport, TaskRecord,
 };
 pub use paths::{
     current_os_tag, resolve_host_db_path, resolve_linux_db_path, resolve_portable_model_path,

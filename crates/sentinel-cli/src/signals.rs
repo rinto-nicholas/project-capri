@@ -31,6 +31,10 @@ impl ShutdownGuard {
         self.shutdown_requested.load(Ordering::SeqCst)
     }
 
+    pub fn shared_store(&self) -> Arc<Mutex<Option<MemoryStore>>> {
+        Arc::clone(&self.store)
+    }
+
     pub fn with_store<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&mut MemoryStore) -> Result<T>,
