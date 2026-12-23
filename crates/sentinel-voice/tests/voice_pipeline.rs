@@ -283,7 +283,7 @@ fn os_tts_engine_constructs_without_panic() {
 
 #[test]
 fn tts_speak_empty_string_is_noop() {
-    let engine = OsTtsEngine::default();
+    let mut engine = OsTtsEngine::default();
     // Speaking an empty string should return Ok without spawning a subprocess that could fail.
     // This relies on our implementation guarding `text.is_empty()`.
     let result = engine.speak("");

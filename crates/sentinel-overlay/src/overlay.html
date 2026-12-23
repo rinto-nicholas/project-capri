@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Project Capri — Aurora Cyber-HUD</title>
+<style>
+  :root {
+    --cp-crimson: #FF165D;
+    --cp-green: #10F560;
+    --cp-violet: #9B1FE8;
+    --cp-obsidian: #0B0A10;
+    --cp-card: #12101A;
+    --cp-surface: rgba(11, 10, 16, 0.94);
+    --cp-amber: #F59E0B;
+    --cp-text: #F4F4F8;
+    --cp-muted: rgba(244, 244, 248, 0.56);
+    --cp-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent !important;
+    background-color: rgba(0, 0, 0, 0) !important;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--cp-text);
+  }
+
+  #avatar-slot {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 200px;
+    height: 260px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    will-change: transform;
+  }
+
+  #avatar-slot:hover {
+    filter: drop-shadow(0 0 12px rgba(255, 22, 93, 0.58));
+  }
+
+  #avatar-slot.floating #avatar-body {
+    animation: capriFloatMove 0.45s ease-in-out infinite alternate;
+  }
+
+  #avatar-slot:not(.floating) #avatar-body {
+    animation: capriBreathe 3.2s ease-in-out infinite;
+  }
+
+  @keyframes capriBreathe {
+    0%, 100% { transform: translateY(0px) rotate(0deg); }
+    50% { transform: translateY(-5px) rotate(0.4deg); }
+  }
+
+  @keyframes capriFloatMove {
+    0% { transform: translateY(-3px) rotate(-2.5deg) scale(1.02); }
+    100% { transform: translateY(4px) rotate(2.5deg) scale(1.02); }
+  }
+
+  #avatar-body {
+    position: relative;
+    width: 188px;
+    height: 222px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+  }
+
+  .pose-sprite {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 182px;
+    height: 216px;
+    object-fit: contain;
+    pointer-events: none;
+    opacity: 0;
+    filter: drop-shadow(0 0 10px rgba(255, 22, 93, 0.45));
+    transition: opacity 0.14s ease-in-out;
+    will-change: opacity;
+  }
+
+  .pose-sprite.active {
+    opacity: 1;
+  }
+
+  #fallback-svg {
+    display: none;
+    width: 176px;
+    height: 212px;
+    overflow: visible;
+  }
+
+  #alert-badge {
+    position: absolute;
+    top: 4px;
+    right: 10px;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--cp-crimson);
+    color: var(--cp-text);
+    font-family: var(--cp-mono);
+    font-size: 10.5px;
+    font-weight: 800;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid var(--cp-obsidian);
+    box-shadow: 0 0 12px rgba(255, 22, 93, 0.85);
+  }
+
+  #status-pill {
+    margin-top: 2px;
+    padding: 2px 9px;
+    font-family: var(--cp-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--cp-text);
+    background: var(--cp-surface);
+    border: 1px solid var(--cp-crimson);
+    clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+    box-shadow: 0 0 8px rgba(255, 22, 93, 0.32);
+    white-space: nowrap;
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     Aurora Cyber-HUD Square Chat Box (328 × 368 inside 540 × 380)
+     ───────────────────────────────────────────────────────────── */
+  #chat-card {
+    --mx: 50%;
+    --my: 50%;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 328px;
+    height: 368px;
+    background: var(--cp-obsidian);
+    border: 1px solid var(--cp-crimson);
+    clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.82),
+      0 0 18px rgba(255, 22, 93, 0.25),
+      inset 0 0 22px rgba(155, 31, 232, 0.16);
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #chat-card.open {
+    display: flex;
+  }
+
+  /* Flowing Aurora Waves Canvas + Subtle Cursor Reticle Glow */
+  #aurora-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0.72;
+    z-index: 0;
+  }
+
+  #reticle-glow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    background: radial-gradient(
+      140px circle at var(--mx) var(--my),
+      rgba(16, 245, 96, 0.10) 0%,
+      rgba(155, 31, 232, 0.06) 42%,
+      transparent 75%
+    );
+  }
+
+  .hud-layer {
+    position: relative;
+    z-index: 2;
+  }
+
+  .hud-accent-strip {
+    height: 2px;
+    width: 100%;
+    background: linear-gradient(90deg, var(--cp-crimson) 0%, var(--cp-violet) 50%, var(--cp-green) 100%);
+    box-shadow: 0 0 8px rgba(255, 22, 93, 0.75);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 9px 7px 14px;
+    background: rgba(11, 10, 16, 0.82);
+    border-bottom: 1px solid rgba(255, 22, 93, 0.42);
+  }
+
+  .brand-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--cp-mono);
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.11em;
+    color: var(--cp-text);
+    text-transform: uppercase;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cp-amber);
+    box-shadow: 0 0 6px var(--cp-amber);
+  }
+
+  .status-dot.live {
+    background: var(--cp-green);
+    box-shadow: 0 0 8px var(--cp-green);
+    animation: hudPulse 2.2s ease-in-out infinite;
+  }
+
+  .status-dot.alert {
+    background: var(--cp-crimson);
+    box-shadow: 0 0 9px var(--cp-crimson);
+    animation: hudPulse 0.9s ease-in-out infinite;
+  }
+
+  @keyframes hudPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+
+  .telemetry-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--cp-mono);
+    font-size: 8px;
+    letter-spacing: 0.08em;
+    color: var(--cp-muted);
+    text-transform: uppercase;
+  }
+
+  .signal-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1.5px;
+    height: 8px;
+  }
+
+  .signal-bars span {
+    width: 2px;
+    background: var(--cp-green);
+    opacity: 0.85;
+  }
+
+  .signal-bars span:nth-child(1) { height: 3px; }
+  .signal-bars span:nth-child(2) { height: 5px; }
+  .signal-bars span:nth-child(3) { height: 7px; }
+  .signal-bars span:nth-child(4) { height: 8px; background: var(--cp-violet); }
+
+  .anchor-chip {
+    font-family: var(--cp-mono);
+    font-size: 8px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border: 1px solid rgba(155, 31, 232, 0.72);
+    color: var(--cp-text);
+    background: rgba(155, 31, 232, 0.18);
+  }
+
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* Circular Voice Mic Button + Mini Waveform */
+  .voice-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1.5px solid var(--cp-green);
+    background: rgba(16, 245, 96, 0.08);
+    color: var(--cp-green);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 8px rgba(16, 245, 96, 0.28);
+    transition: background 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+    padding: 0;
+  }
+
+  .voice-btn:hover {
+    background: rgba(16, 245, 96, 0.20);
+    box-shadow: 0 0 12px rgba(16, 245, 96, 0.55);
+  }
+
+  .voice-btn.active {
+    border-color: var(--cp-crimson);
+    background: rgba(255, 22, 93, 0.22);
+    color: var(--cp-text);
+    box-shadow: 0 0 12px rgba(255, 22, 93, 0.7);
+  }
+
+  .icon-btn {
+    width: 20px;
+    height: 20px;
+    border: 1px solid rgba(255, 22, 93, 0.55);
+    background: rgba(255, 22, 93, 0.10);
+    color: var(--cp-text);
+    font-family: var(--cp-mono);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+    padding: 0;
+  }
+
+  .icon-btn:hover {
+    background: var(--cp-crimson);
+    box-shadow: 0 0 8px rgba(255, 22, 93, 0.7);
+  }
+
+  /* Voice Waveform Strip */
+  .voice-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 3px 12px;
+    background: rgba(18, 16, 26, 0.78);
+    border-bottom: 1px solid rgba(155, 31, 232, 0.28);
+    font-family: var(--cp-mono);
+    font-size: 8px;
+    letter-spacing: 0.10em;
+    color: var(--cp-muted);
+    text-transform: uppercase;
+  }
+
+  .waveform {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 10px;
+  }
+
+  .waveform i {
+    display: block;
+    width: 2px;
+    height: 3px;
+    background: var(--cp-violet);
+    border-radius: 1px;
+    transition: height 140ms ease;
+  }
+
+  .voice-strip.listening {
+    color: var(--cp-green);
+  }
+
+  .voice-strip.listening .waveform i {
+    background: var(--cp-green);
+    animation: waveBeat 0.55s ease-in-out infinite alternate;
+  }
+
+  .voice-strip.listening .waveform i:nth-child(2) { animation-delay: 0.12s; }
+  .voice-strip.listening .waveform i:nth-child(3) { animation-delay: 0.24s; }
+  .voice-strip.listening .waveform i:nth-child(4) { animation-delay: 0.08s; }
+  .voice-strip.listening .waveform i:nth-child(5) { animation-delay: 0.30s; }
+
+  @keyframes waveBeat {
+    0% { height: 2px; }
+    100% { height: 10px; }
+  }
+
+  /* Chat Feed */
+  #messages {
+    flex: 1;
+    padding: 9px 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    user-select: text;
+  }
+
+  #messages::-webkit-scrollbar {
+    width: 3px;
+  }
+
+  #messages::-webkit-scrollbar-thumb {
+    background: rgba(155, 31, 232, 0.55);
+  }
+
+  .msg {
+    max-width: 92%;
+    padding: 7px 9px;
+    font-size: 11.5px;
+    line-height: 1.40;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+
+  .msg.capri {
+    align-self: flex-start;
+    background: rgba(18, 16, 26, 0.90);
+    border: 1px solid rgba(155, 31, 232, 0.34);
+    border-left: 2px solid var(--cp-green);
+    color: var(--cp-text);
+  }
+
+  .msg.capri.is-alert {
+    border-left-color: var(--cp-crimson);
+    box-shadow: inset 0 0 10px rgba(255, 22, 93, 0.14);
+  }
+
+  .msg.user {
+    align-self: flex-end;
+    background: rgba(255, 22, 93, 0.18);
+    border: 1px solid rgba(255, 22, 93, 0.42);
+    border-right: 2px solid var(--cp-crimson);
+    color: var(--cp-text);
+  }
+
+  .msg .tier-tag {
+    display: block;
+    font-family: var(--cp-mono);
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    color: var(--cp-green);
+    margin-bottom: 2px;
+    text-transform: uppercase;
+  }
+
+  .msg.capri.is-alert .tier-tag {
+    color: var(--cp-crimson);
+  }
+
+  /* Quick-Action Angled Tabs */
+  .quick-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+    padding: 6px 9px;
+    background: rgba(11, 10, 16, 0.84);
+    border-top: 1px solid rgba(155, 31, 232, 0.30);
+    border-bottom: 1px solid rgba(255, 22, 93, 0.30);
+  }
+
+  .qa-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    background: rgba(18, 16, 26, 0.94);
+    color: var(--cp-text);
+    border: 1px solid rgba(255, 22, 93, 0.50);
+    padding: 4px 3px;
+    font-family: var(--cp-mono);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .qa-btn::before {
+    content: "";
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--cp-crimson);
+  }
+
+  .qa-btn.chip-active::before {
+    background: var(--cp-green);
+    box-shadow: 0 0 6px var(--cp-green);
+  }
+
+  .qa-btn:hover {
+    border-color: var(--cp-green);
+    color: var(--cp-green);
+    background: rgba(16, 245, 96, 0.12);
+    box-shadow: 0 0 8px rgba(16, 245, 96, 0.30);
+  }
+
+  /* Command Bar */
+  .input-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 9px;
+    background: rgba(11, 10, 16, 0.96);
+  }
+
+  .prompt-prefix {
+    font-family: var(--cp-mono);
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--cp-green);
+  }
+
+  #chat-input {
+    flex: 1;
+    min-width: 0;
+    background: var(--cp-card);
+    border: 1px solid rgba(155, 31, 232, 0.55);
+    color: var(--cp-text);
+    padding: 5px 8px;
+    font-family: var(--cp-mono);
+    font-size: 11px;
+    outline: none;
+    user-select: text;
+  }
+
+  #chat-input::placeholder {
+    color: var(--cp-muted);
+  }
+
+  #chat-input:focus {
+    border-color: var(--cp-green);
+    box-shadow: 0 0 8px rgba(16, 245, 96, 0.32);
+  }
+
+  #send-btn {
+    background: var(--cp-crimson);
+    color: var(--cp-text);
+    border: none;
+    padding: 6px 11px;
+    font-family: var(--cp-mono);
+    font-weight: 800;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+    box-shadow: 0 0 9px rgba(255, 22, 93, 0.48);
+  }
+
+  #send-btn:hover {
+    background: var(--cp-green);
+    color: var(--cp-obsidian);
+  }
+
+  /* Telemetry Footer Strip */
+  .hud-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 3px 12px 4px 12px;
+    background: rgba(8, 7, 12, 0.98);
+    border-top: 1px solid rgba(155, 31, 232, 0.24);
+    font-family: var(--cp-mono);
+    font-size: 8px;
+    letter-spacing: 0.08em;
+    color: var(--cp-muted);
+  }
+
+  .hud-footer b {
+    color: var(--cp-green);
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+
+<div id="avatar-slot" title="Click to talk with Capri">
+  <div id="avatar-body">
+    <img id="sprite-idle" class="pose-sprite" data-pose="idle" src="avatar/capri/idle.png" alt="Capri idle" />
+    <img id="sprite-roaming" class="pose-sprite" data-pose="roaming" src="avatar/capri/roaming.png" alt="Capri roaming" />
+    <img id="sprite-listening" class="pose-sprite" data-pose="listening" src="avatar/capri/listening.png" alt="Capri listening" />
+    <img id="sprite-thinking" class="pose-sprite" data-pose="thinking" src="avatar/capri/thinking.png" alt="Capri thinking" />
+    <img id="sprite-speaking" class="pose-sprite" data-pose="speaking" src="avatar/capri/speaking.png" alt="Capri speaking" />
+    <img id="sprite-alert" class="pose-sprite" data-pose="alert" src="avatar/capri/alert.png" alt="Capri alert" />
+    <svg id="fallback-svg" viewBox="0 0 200 240" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="haloGrad" cx="50%" cy="45%" r="50%">
+          <stop offset="0%" stop-color="#FF165D" stop-opacity="0.34" />
+          <stop offset="65%" stop-color="#9B1FE8" stop-opacity="0.16" />
+          <stop offset="100%" stop-color="#0b0a10" stop-opacity="0" />
+        </radialGradient>
+        <linearGradient id="suitGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#1e162e" />
+          <stop offset="100%" stop-color="#0b0a10" />
+        </linearGradient>
+      </defs>
+      <circle id="capri-halo" cx="100" cy="112" r="82" fill="url(#haloGrad)" />
+      <path d="M52,216 C54,162 72,148 100,148 C128,148 146,162 148,216 Z"
+            fill="url(#suitGrad)" stroke="#FF165D" stroke-width="2.5" />
+      <path d="M74,152 L100,174 L126,152" fill="none" stroke="#10F560" stroke-width="2.5" />
+      <polygon points="100,178 109,190 100,202 91,190" fill="#FF165D" />
+      <path d="M56,82 C36,104 34,142 46,168" fill="none" stroke="#9B1FE8" stroke-width="6" stroke-linecap="round" opacity="0.9" />
+      <path d="M144,82 C164,104 166,142 154,168" fill="none" stroke="#9B1FE8" stroke-width="6" stroke-linecap="round" opacity="0.9" />
+      <circle cx="100" cy="96" r="42" fill="#14111e" stroke="#FF165D" stroke-width="2.6" />
+      <path d="M57,92 A44,44 0 0,1 143,92" fill="none" stroke="#10F560" stroke-width="3.5" />
+      <rect x="49" y="82" width="10" height="26" rx="4" fill="#FF165D" />
+      <rect x="141" y="82" width="10" height="26" rx="4" fill="#FF165D" />
+      <ellipse id="eye-left" cx="84" cy="94" rx="6.5" ry="8.5" fill="#10F560" />
+      <ellipse id="eye-right" cx="116" cy="94" rx="6.5" ry="8.5" fill="#10F560" />
+      <circle cx="85.5" cy="92" r="2.2" fill="#0b0a10" />
+      <circle cx="117.5" cy="92" r="2.2" fill="#0b0a10" />
+      <path id="capri-mouth" d="M89,114 Q100,122 111,114" fill="none" stroke="#FF165D" stroke-width="2.6" stroke-linecap="round" />
+    </svg>
+    <div id="alert-badge">0</div>
+  </div>
+  <div id="status-pill">CAPRI · MID-LEFT · IDLE</div>
+</div>
+
+<div id="chat-card">
+  <canvas id="aurora-canvas"></canvas>
+  <div id="reticle-glow"></div>
+
+  <div class="hud-accent-strip hud-layer"></div>
+
+  <div class="card-header hud-layer">
+    <div class="brand-stack">
+      <div class="brand-row">
+        <span id="status-dot" class="status-dot"></span>
+        <span>CAPRI // SENTINEL</span>
+      </div>
+      <div class="telemetry-row">
+        <span id="conn-label">OFFLINE</span>
+        <span class="signal-bars"><span></span><span></span><span></span><span></span></span>
+        <span id="anchor-label" class="anchor-chip">MID-LEFT</span>
+      </div>
+    </div>
+    <div class="header-controls">
+      <button id="voice-btn" class="voice-btn" title="Toggle voice auto-listen">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0" />
+          <line x1="12" y1="18" x2="12" y2="21" />
+        </svg>
+      </button>
+      <button id="min-chat" class="icon-btn" title="Minimize">_</button>
+      <button id="close-chat" class="icon-btn" title="Close">×</button>
+    </div>
+  </div>
+
+  <div id="voice-strip" class="voice-strip hud-layer">
+    <span>VOICE // AUTO-LISTEN</span>
+    <span class="waveform"><i></i><i></i><i></i><i></i><i></i></span>
+  </div>
+
+  <div id="messages" class="hud-layer">
+    <div class="msg capri">
+      <span class="tier-tag">SYSTEM // PORTABLE RAM</span>
+      Online from USB vault. Select a quick tab or issue a command.
+    </div>
+  </div>
+
+  <div class="quick-bar hud-layer">
+    <button class="qa-btn" data-prompt="audit apps">AUDIT</button>
+    <button class="qa-btn" data-prompt="list tasks">TASKS</button>
+    <button id="roam-btn" class="qa-btn chip-active">ROAM</button>
+    <button class="qa-btn" data-prompt="habits">HABITS</button>
+  </div>
+
+  <form id="chat-form" class="input-row hud-layer">
+    <span class="prompt-prefix">&gt;_</span>
+    <input id="chat-input" type="text" placeholder="Ask Capri or speak..." autocomplete="off" />
+    <button id="send-btn" type="submit">RUN</button>
+  </form>
+
+  <div class="hud-footer hud-layer">
+    <span>LAT: <b id="latency-val">--</b></span>
+    <span>MEM: <b>RAM // USB</b></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  const POSES = ["idle", "roaming", "listening", "thinking", "speaking", "alert"];
+  const VALID_POSES = new Set(POSES);
+
+  const avatarSlot = document.getElementById("avatar-slot");
+  const fallbackSvg = document.getElementById("fallback-svg");
+  const spriteEls = {};
+  const poseStatus = {};
+  POSES.forEach((p) => {
+    const el = document.getElementById(`sprite-${p}`);
+    spriteEls[p] = el;
+    poseStatus[p] = el && el.complete && el.naturalWidth > 0 ? "ok" : "loading";
+  });
+
+  const chatCard = document.getElementById("chat-card");
+  const auroraCanvas = document.getElementById("aurora-canvas");
+  const auroraCtx = auroraCanvas.getContext("2d");
+  const messagesEl = document.getElementById("messages");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  const minBtn = document.getElementById("min-chat");
+  const closeBtn = document.getElementById("close-chat");
+  const voiceBtn = document.getElementById("voice-btn");
+  const voiceStrip = document.getElementById("voice-strip");
+  const roamBtn = document.getElementById("roam-btn");
+  const anchorLabel = document.getElementById("anchor-label");
+  const connLabel = document.getElementById("conn-label");
+  const statusDot = document.getElementById("status-dot");
+  const statusPill = document.getElementById("status-pill");
+  const latencyVal = document.getElementById("latency-val");
+  const alertBadge = document.getElementById("alert-badge");
+  const mouthEl = document.getElementById("capri-mouth");
+  const haloEl = document.getElementById("capri-halo");
+  const eyeLeft = document.getElementById("eye-left");
+  const eyeRight = document.getElementById("eye-right");
+
+  let chatOpen = false;
+  let roamingEnabled = true;
+  let voiceActive = false;
+  let currentAnchor = "mid-left";
+  let currentAnim = "idle";
+  let currentAlertCount = 0;
+  let activePose = "idle";
+  let awaitingReply = false;
+  let lastEmotion = "calm";
+  let speakingTimer = null;
+  let pointerX = 0.5;
+  let pointerY = 0.5;
+  let auroraRaf = null;
+  let auroraPhase = 0;
+
+  // Lightweight GPU-friendly flowing aurora waves (only runs while chat card is open)
+  function drawAuroraFrame() {
+    if (!chatOpen || !auroraCtx) {
+      auroraRaf = null;
+      return;
+    }
+    const w = 328;
+    const h = 368;
+    if (auroraCanvas.width !== w || auroraCanvas.height !== h) {
+      auroraCanvas.width = w;
+      auroraCanvas.height = h;
+    }
+    auroraCtx.clearRect(0, 0, w, h);
+
+    const bands = [
+      { color: "rgba(255, 22, 93, 0.14)", amp: 24, freq: 0.015, speed: 1.0, base: 0.32 },
+      { color: "rgba(155, 31, 232, 0.15)", amp: 28, freq: 0.012, speed: -0.75, base: 0.52 },
+      { color: "rgba(16, 245, 96, 0.10)", amp: 20, freq: 0.018, speed: 0.65, base: 0.72 },
+    ];
+
+    const pxShift = (pointerX - 0.5) * 32;
+    const pyShift = (pointerY - 0.5) * 20;
+
+    bands.forEach((b) => {
+      auroraCtx.beginPath();
+      auroraCtx.moveTo(0, h);
+      for (let x = 0; x <= w; x += 16) {
+        const y =
+          h * b.base +
+          pyShift +
+          Math.sin(x * b.freq + auroraPhase * b.speed + pxShift * 0.04) * b.amp;
+        auroraCtx.lineTo(x, y);
+      }
+      auroraCtx.lineTo(w, h);
+      auroraCtx.closePath();
+      auroraCtx.fillStyle = b.color;
+      auroraCtx.fill();
+    });
+
+    auroraPhase += 0.025;
+    auroraRaf = requestAnimationFrame(drawAuroraFrame);
+  }
+
+  function ensureAuroraLoop() {
+    if (chatOpen && auroraRaf === null) {
+      auroraRaf = requestAnimationFrame(drawAuroraFrame);
+    }
+  }
+
+  chatCard.addEventListener("mousemove", (ev) => {
+    const rect = chatCard.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    pointerX = (ev.clientX - rect.left) / rect.width;
+    pointerY = (ev.clientY - rect.top) / rect.height;
+    chatCard.style.setProperty("--mx", `${(pointerX * 100).toFixed(1)}%`);
+    chatCard.style.setProperty("--my", `${(pointerY * 100).toFixed(1)}%`);
+  });
+
+  function updateConnectionIndicator(connected) {
+    const isLive = !!connected;
+    connLabel.textContent = isLive ? "LIVE" : "OFFLINE";
+    connLabel.style.color = isLive ? "#10F560" : "#F59E0B";
+    statusDot.classList.toggle("live", isLive && currentAlertCount === 0);
+  }
+
+  function postToHost(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  function appendMessage(role, text, tierTag, isAlert) {
+    const div = document.createElement("div");
+    div.className = "msg " + role + (isAlert ? " is-alert" : "");
+    if (tierTag) {
+      const span = document.createElement("span");
+      span.className = "tier-tag";
+      span.textContent = tierTag;
+      div.appendChild(span);
+    }
+    div.appendChild(document.createTextNode(text));
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function resolveDesiredPose() {
+    if (currentAlertCount > 0 || lastEmotion === "alert") {
+      return "alert";
+    }
+    if (awaitingReply) {
+      return "thinking";
+    }
+    if (speakingTimer !== null) {
+      return "speaking";
+    }
+    if (currentAnim === "floating") {
+      return "roaming";
+    }
+    if (voiceActive || chatOpen) {
+      return "listening";
+    }
+    return "idle";
+  }
+
+  function updateStatusPill() {
+    const anchorUpper = String(currentAnchor || "mid-left").toUpperCase();
+    const poseUpper = activePose.toUpperCase();
+    statusPill.textContent = `CAPRI · ${anchorUpper} · ${poseUpper}`;
+    anchorLabel.textContent = anchorUpper;
+  }
+
+  function renderActiveSprite(pose) {
+    let chosen = null;
+    if (poseStatus[pose] === "ok") {
+      chosen = pose;
+    } else if (poseStatus.idle === "ok") {
+      chosen = "idle";
+    } else if (poseStatus[pose] === "loading") {
+      chosen = pose;
+    } else if (poseStatus.idle === "loading") {
+      chosen = "idle";
+    }
+
+    POSES.forEach((p) => {
+      if (spriteEls[p]) {
+        spriteEls[p].classList.toggle("active", p === chosen);
+      }
+    });
+
+    fallbackSvg.style.display = chosen === null ? "block" : "none";
+  }
+
+  function applyPose(pose) {
+    activePose = VALID_POSES.has(pose) ? pose : "idle";
+    renderActiveSprite(activePose);
+    updateStatusPill();
+  }
+
+  function refreshVisualPose() {
+    applyPose(resolveDesiredPose());
+  }
+
+  POSES.forEach((p) => {
+    const el = spriteEls[p];
+    if (!el) return;
+    el.addEventListener("load", () => {
+      poseStatus[p] = "ok";
+      renderActiveSprite(activePose);
+    });
+    el.addEventListener("error", () => {
+      poseStatus[p] = "error";
+      renderActiveSprite(activePose);
+    });
+  });
+  renderActiveSprite(activePose);
+
+  function applyEmotion(emotion) {
+    lastEmotion = emotion || "calm";
+    statusDot.classList.toggle("alert", lastEmotion === "alert" || currentAlertCount > 0);
+    if (lastEmotion === "alert") {
+      mouthEl.setAttribute("d", "M91,118 Q100,111 109,118");
+      mouthEl.setAttribute("stroke", "#FF165D");
+      haloEl.style.opacity = "0.95";
+    } else if (lastEmotion === "thinking") {
+      mouthEl.setAttribute("d", "M92,116 L108,116");
+      mouthEl.setAttribute("stroke", "#9B1FE8");
+    } else {
+      mouthEl.setAttribute("d", "M89,114 Q100,123 111,114");
+      mouthEl.setAttribute("stroke", "#10F560");
+    }
+    refreshVisualPose();
+  }
+
+  function triggerSpeakingPose(durationMs) {
+    if (speakingTimer !== null) {
+      clearTimeout(speakingTimer);
+    }
+    speakingTimer = setTimeout(() => {
+      speakingTimer = null;
+      refreshVisualPose();
+    }, durationMs || 2600);
+    refreshVisualPose();
+  }
+
+  setInterval(() => {
+    if (fallbackSvg.style.display === "block") {
+      eyeLeft.setAttribute("ry", "1.2");
+      eyeRight.setAttribute("ry", "1.2");
+      setTimeout(() => {
+        eyeLeft.setAttribute("ry", "8.5");
+        eyeRight.setAttribute("ry", "8.5");
+      }, 140);
+    }
+  }, 4200);
+
+  function setChatOpen(open) {
+    chatOpen = !!open;
+    postToHost({ type: "toggle_chat", open: chatOpen });
+    refreshVisualPose();
+    if (chatOpen) {
+      ensureAuroraLoop();
+      setTimeout(() => chatInput.focus(), 50);
+    }
+  }
+
+  avatarSlot.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setChatOpen(!chatOpen);
+  });
+
+  minBtn.addEventListener("click", () => setChatOpen(false));
+  closeBtn.addEventListener("click", () => setChatOpen(false));
+
+  voiceBtn.addEventListener("click", () => {
+    voiceActive = !voiceActive;
+    voiceBtn.classList.toggle("active", voiceActive);
+    voiceStrip.classList.toggle("listening", voiceActive);
+    postToHost({ type: "chat", text: "/voice" });
+    refreshVisualPose();
+  });
+
+  document.querySelectorAll(".qa-btn[data-prompt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prompt = btn.getAttribute("data-prompt");
+      appendMessage("user", prompt);
+      awaitingReply = true;
+      applyEmotion("thinking");
+      postToHost({ type: "chat", text: prompt });
+    });
+  });
+
+  roamBtn.addEventListener("click", () => {
+    roamingEnabled = !roamingEnabled;
+    roamBtn.classList.toggle("chip-active", roamingEnabled);
+    postToHost({ type: "toggle_roam", enabled: roamingEnabled });
+  });
+
+  chatForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) return;
+    chatInput.value = "";
+    appendMessage("user", text);
+    awaitingReply = true;
+    applyEmotion("thinking");
+    postToHost({ type: "chat", text });
+  });
+
+  window.__CAPRI_UPDATE__ = function (state) {
+    avatarSlot.style.transform = `translate3d(${Math.round(state.avatar.x)}px, ${Math.round(state.avatar.y)}px, 0)`;
+    currentAnim = state.anim || "idle";
+    avatarSlot.classList.toggle("floating", currentAnim === "floating");
+
+    roamingEnabled = !!state.roaming;
+    roamBtn.classList.toggle("chip-active", roamingEnabled);
+    currentAnchor = state.anchor || "mid-left";
+
+    chatOpen = !!state.chat_open;
+    chatCard.classList.toggle("open", chatOpen);
+    if (chatOpen && state.popover) {
+      chatCard.style.transform = `translate3d(${Math.round(state.popover.x)}px, ${Math.round(state.popover.y)}px, 0)`;
+      ensureAuroraLoop();
+    }
+
+    if (typeof state.alert_badge === "number" && state.alert_badge > 0) {
+      currentAlertCount = state.alert_badge;
+      alertBadge.textContent = String(state.alert_badge);
+      alertBadge.style.display = "flex";
+    } else {
+      currentAlertCount = 0;
+      alertBadge.style.display = "none";
+    }
+
+    if (typeof state.ipc_connected === "boolean") {
+      updateConnectionIndicator(state.ipc_connected);
+    }
+    if (typeof state.latency_ms === "number") {
+      latencyVal.textContent = `${state.latency_ms}ms`;
+    }
+
+    refreshVisualPose();
+  };
+
+  window.__CAPRI_CHAT_REPLY__ = function (resp, latencyMs) {
+    awaitingReply = false;
+    updateConnectionIndicator(true);
+    if (typeof latencyMs === "number") {
+      latencyVal.textContent = `${latencyMs}ms`;
+    }
+    const emo = (resp.emotion || "calm").toUpperCase();
+    const tierRaw = (resp.tier || "CAPRI").toUpperCase();
+    const isAlert = (resp.emotion || "calm") === "alert";
+    const tierText = tierRaw === "TIER2" ? "LLM // QWEN" : `${tierRaw} // ${emo}`;
+    appendMessage("capri", resp.reply || "", tierText, isAlert);
+    if (typeof resp.alert_badge === "number" && resp.alert_badge > 0) {
+      currentAlertCount = resp.alert_badge;
+      alertBadge.textContent = String(resp.alert_badge);
+      alertBadge.style.display = "flex";
+    } else {
+      currentAlertCount = 0;
+      alertBadge.style.display = "none";
+    }
+    applyEmotion(resp.emotion || "calm");
+    if (!isAlert && currentAlertCount === 0) {
+      triggerSpeakingPose(2600);
+    }
+  };
+
+  window.__CAPRI_NOTICE__ = function (text) {
+    awaitingReply = false;
+    updateConnectionIndicator(false);
+    appendMessage("capri", text, "IPC // OFFLINE", true);
+    refreshVisualPose();
+  };
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@ license.workspace = true
 [features]
 default = ["llm"]
 llm = ["dep:llama-cpp-2"]
+voice = ["dep:sentinel-voice", "sentinel-voice/full"]
 
 [dependencies]
 anyhow.workspace = true
@@ -17,5 +18,9 @@ llama-cpp-2 = { workspace = true, optional = true }
 sentinel-memory = { path = "../sentinel-memory" }
 sentinel-observer = { path = "../sentinel-observer" }
 sentinel-security = { path = "../sentinel-security" }
+sentinel-voice = { path = "../sentinel-voice", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true

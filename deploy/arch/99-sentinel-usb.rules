@@ -1,0 +1,4 @@
+# udev rule for Project Capri / Sentinel Core portable USB auto-resume on Arch Linux.
+# Replace {{SERIAL}} with `udevadm info -a -n /dev/sdX | grep serial` and install to:
+#   /etc/udev/rules.d/99-sentinel-usb.rules
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ATTRS{serial}=="{{SERIAL}}", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="sentinel-usb@%E{ID_FS_LABEL}.service"

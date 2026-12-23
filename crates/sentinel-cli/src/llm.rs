@@ -31,7 +31,7 @@ impl ChatTurn {
 
 /// Abstract inference engine enabling deterministic tests of the tool-calling loop
 /// without requiring GGUF model weights on disk.
-pub trait InferenceEngine {
+pub trait InferenceEngine: Send {
     fn generate(&mut self, history: &[ChatTurn]) -> Result<String>;
 }
 

@@ -1,0 +1,16 @@
+[Unit]
+Description=Sentinel Core Portable AI + Capri Overlay (%i)
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=GDK_BACKEND=x11
+WorkingDirectory=/run/media/%u/%i/SentinelUSB
+ExecStart=/run/media/%u/%i/SentinelUSB/sentinel_arch --resume
+ExecStartPost=/bin/sh -c 'if [ -x /run/media/%u/%i/SentinelUSB/sentinel_overlay_arch ]; then /run/media/%u/%i/SentinelUSB/sentinel_overlay_arch & fi'
+ExecStop=/bin/kill -SIGTERM $MAINPID
+TimeoutStopSec=5
+Restart=no
+
+[Install]
+WantedBy=default.target

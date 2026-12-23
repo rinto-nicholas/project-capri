@@ -6,6 +6,7 @@ members = [
     "crates/sentinel-observer",
     "crates/sentinel-security",
     "crates/sentinel-voice",
+    "crates/sentinel-overlay",
     "crates/sentinel-cli",
 ]
 
@@ -20,11 +21,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4.5", features = ["derive"] }
 cpal = "0.15"
 ctrlc = { version = "3.4", features = ["termination"] }
+dpi = "0.1"
 goblin = "0.9"
 llama-cpp-2 = "0.1"
 prost = "0.13"
 prost-build = "0.13"
 protox = "0.7"
+rand = "0.8"
 rusqlite = { version = "0.34", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -35,15 +38,22 @@ thiserror = "2.0"
 uuid = { version = "1.11", features = ["v4"] }
 whisper-rs = "0.13"
 windows = { version = "0.58", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+winit = "0.30"
+wry = "0.58"
 zerocopy = "0.8"
 zstd = "0.13"

@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use sentinel_cli::brain::run_conversational_turn;
-use sentinel_cli::llm::{ChatTurn, InferenceEngine};
+use sentinel_cli::fast_router::DEFAULT_IPC_PORT;
+use sentinel_cli::ipc::{IpcServerHandle, SharedBrainContext};
+use sentinel_cli::llm::InferenceEngine;
 use sentinel_cli::signals::ShutdownGuard;
 use sentinel_cli::tools::{execute_tool_call, parse_tool_call, ToolCallRequest};
 use sentinel_memory::{
@@ -23,7 +24,7 @@ const DEFAULT_MODEL_FILENAME: &str = "qwen2.5-3b-instruct-q4_k_m.gguf";
 #[command(
     name = "sentinel-cli",
     version,
-    about = "Sentinel Core (Phase 2): Persistent Memory + Passive Telemetry + Security Auditor + Local LLM Brain"
+    about = "Sentinel Core: Portable Memory + Fast Intent Router + Telemetry + Security + Local LLM"
 )]
 struct Cli {
     /// Reconcile host SQLite store bidirectionally with ./usb_vault/vault_sync.bin.zst on startup.
@@ -62,13 +63,25 @@ struct Cli {
     #[arg(long)]
     prompt: Option<String>,
 
-    /// Start without loading GGUF model weights (allows /tasks, /memories, /habits, /audit, /tool, and /sync).
+    /// Start without loading GGUF model weights (allows Tier-1 router, /tasks, /memories, /habits, /audit, /tool, /sync).
     #[arg(long)]
     memory_only: bool,
 
     /// Disable the 30-second background telemetry & habit-learning thread.
     #[arg(long)]
     no_observer: bool,
+
+    /// Enable in-RAM Voice I/O mode (Whisper STT + OS native TTS).
+    #[arg(long)]
+    voice: bool,
+
+    /// Loopback TCP port for sentinel-overlay NDJSON IPC (default: 47821).
+    #[arg(long, default_value_t = DEFAULT_IPC_PORT)]
+    ipc_port: u16,
+
+    /// Disable the loopback IPC server for sentinel-overlay.
+    #[arg(long)]
+    no_ipc: bool,
 }
 
 fn main() -> Result<()> {
@@ -118,8 +131,11 @@ fn main() -> Result<()> {
     let shutdown_guard = ShutdownGuard::new(store, vault_path.clone(), os_tag);
     shutdown_guard.install_signal_handler()?;
 
-    let mut engine: Option<Box<dyn InferenceEngine>> = if cli.memory_only {
-        println!("[sentinel] running in --memory-only mode (LLM weights not loaded).");
+    #[cfg(target_os = "windows")]
+    let _usb_watcher = sentinel_cli::signals::spawn_usb_removal_watcher(shutdown_guard.clone());
+
+    let engine: Option<Box<dyn InferenceEngine>> = if cli.memory_only {
+        println!("[sentinel] running in --memory-only mode (LLM weights not loaded; Tier-1 FastIntentRouter active).");
         None
     } else {
         load_llm_engine(&cli, &model_path)?
@@ -139,10 +155,30 @@ fn main() -> Result<()> {
         None
     };
 
-    let mut history: Vec<ChatTurn> = Vec::new();
+    let ctx = SharedBrainContext::new(shutdown_guard.clone(), engine);
+
+    let ipc_handle = if !cli.no_ipc && cli.prompt.is_none() {
+        match IpcServerHandle::spawn(cli.ipc_port, ctx.clone()) {
+            Ok(h) => {
+                println!(
+                    "[sentinel] overlay IPC listening on 127.0.0.1:{}",
+                    h.local_addr().port()
+                );
+                Some(h)
+            }
+            Err(err) => {
+                eprintln!("[sentinel] warning: failed to bind IPC port {}: {err}", cli.ipc_port);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut voice_state = VoiceSession::new(cli.voice);
 
     if let Some(ref prompt_text) = cli.prompt {
-        handle_user_line(&shutdown_guard, &mut engine, &mut history, prompt_text)?;
+        handle_user_line(&ctx, &mut voice_state, prompt_text)?;
     } else {
         println!("[sentinel] ready. Type a message or /help for commands.");
         let stdin = io::stdin();
@@ -168,15 +204,17 @@ fn main() -> Result<()> {
                 break;
             }
 
-            handle_user_line(&shutdown_guard, &mut engine, &mut history, trimmed)?;
+            handle_user_line(&ctx, &mut voice_state, trimmed)?;
         }
     }
 
-    // Stop background observer and release LLM RAM before final vault flush.
+    if let Some(ipc) = ipc_handle {
+        ipc.stop();
+    }
     if let Some(observer) = observer_handle {
         observer.stop();
     }
-    drop(engine);
+    ctx.drop_engine();
 
     if let Some(report) = shutdown_guard.flush_and_release()? {
         println!(
@@ -187,6 +225,53 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+struct VoiceSession {
+    enabled: bool,
+    #[cfg(feature = "voice")]
+    tts: sentinel_voice::OsTtsEngine,
+}
+
+impl VoiceSession {
+    fn new(enabled: bool) -> Self {
+        if enabled {
+            #[cfg(not(feature = "voice"))]
+            eprintln!(
+                "[sentinel] --voice requested, but binary compiled without `voice` feature; text replies only."
+            );
+        }
+        Self {
+            enabled,
+            #[cfg(feature = "voice")]
+            tts: sentinel_voice::OsTtsEngine,
+        }
+    }
+
+    fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+        println!(
+            "[sentinel] voice I/O is now {}",
+            if self.enabled { "ENABLED" } else { "DISABLED" }
+        );
+    }
+
+    fn speak_if_enabled(&mut self, text: &str) {
+        if !self.enabled {
+            return;
+        }
+        #[cfg(feature = "voice")]
+        {
+            use sentinel_voice::TextToSpeechEngine;
+            if let Err(err) = self.tts.speak(text) {
+                eprintln!("[sentinel-voice] TTS error: {err}");
+            }
+        }
+        #[cfg(not(feature = "voice"))]
+        {
+            let _ = text;
+        }
+    }
 }
 
 fn load_llm_engine(cli: &Cli, model_path: &PathBuf) -> Result<Option<Box<dyn InferenceEngine>>> {
@@ -222,20 +307,24 @@ fn load_llm_engine(cli: &Cli, model_path: &PathBuf) -> Result<Option<Box<dyn Inf
 }
 
 fn handle_user_line(
-    guard: &ShutdownGuard,
-    engine: &mut Option<Box<dyn InferenceEngine>>,
-    history: &mut Vec<ChatTurn>,
+    ctx: &SharedBrainContext,
+    voice: &mut VoiceSession,
     input: &str,
 ) -> Result<()> {
     if input == "/help" {
         println!(
-            "Commands:\n  /sync               Bidirectionally merge and flush to vault_sync.bin.zst\n  /tasks [status]     Query task_ledger (all, pending, in_progress, completed)\n  /memories <query>   Search episodic_memory via 384-dim sqlite-vec KNN\n  /habits [top_n]     Show learned (hour, app) EMA productivity insights\n  /audit [unverified] Audit active processes (WinVerifyTrust/pacman + PE/ELF triage)\n  /tool <json>        Execute a raw JSON tool call directly\n  /exit | /quit       Stop observer, flush vault_sync.bin.zst, and exit"
+            "Commands:\n  /sync               Bidirectionally merge and flush to vault_sync.bin.zst\n  /tasks [status]     Query task_ledger (all, pending, in_progress, completed)\n  /memories <query>   Search episodic_memory via 384-dim sqlite-vec KNN\n  /habits [top_n]     Show learned (hour, app) EMA productivity insights\n  /audit [unverified] Audit active processes (WinVerifyTrust/pacman + PE/ELF triage)\n  /voice              Toggle OS native TTS voice output\n  /tool <json>        Execute a raw JSON tool call directly\n  /exit | /quit       Stop observer, flush vault_sync.bin.zst, and exit"
         );
         return Ok(());
     }
 
+    if input == "/voice" {
+        voice.toggle();
+        return Ok(());
+    }
+
     if input == "/sync" {
-        let report = guard.sync_now()?;
+        let report = ctx.guard.sync_now()?;
         println!(
             "[sync] total_vault_records={}, pulled [episodic={}, tasks={}, telemetry={}, habits={}, security={}]",
             report.total_vault_records_written,
@@ -250,8 +339,8 @@ fn handle_user_line(
 
     if let Some(rest) = input.strip_prefix("/tasks") {
         let filter = rest.trim();
-        let filter_opt = if filter.is_empty() { None } else { Some(filter) };
-        let tasks = guard.with_store(|store| Ok(store.query_schedule(filter_opt)?))?;
+        let filter_opt = (!filter.is_empty()).then_some(filter);
+        let tasks = ctx.guard.with_store(|store| Ok(store.query_schedule(filter_opt)?))?;
         if tasks.is_empty() {
             println!("(no tasks matching filter)");
         } else {
@@ -279,7 +368,9 @@ fn handle_user_line(
             println!("Usage: /memories <query_text>");
             return Ok(());
         }
-        let hits = guard.with_store(|store| Ok(store.search_episodic_memory(q, 5)?))?;
+        let hits = ctx
+            .guard
+            .with_store(|store| Ok(store.search_episodic_memory(q, 5)?))?;
         if hits.is_empty() {
             println!("(no episodic memories recorded yet)");
         } else {
@@ -298,7 +389,7 @@ fn handle_user_line(
 
     if let Some(rest) = input.strip_prefix("/habits") {
         let top_n = rest.trim().parse::<usize>().ok();
-        let res = guard.with_store(|store| {
+        let res = ctx.guard.with_store(|store| {
             Ok(execute_tool_call(
                 store,
                 &ToolCallRequest::GetHabitInsights { top_n },
@@ -310,7 +401,7 @@ fn handle_user_line(
 
     if let Some(rest) = input.strip_prefix("/audit") {
         let only_unverified = rest.trim().eq_ignore_ascii_case("unverified");
-        let res = guard.with_store(|store| {
+        let res = ctx.guard.with_store(|store| {
             Ok(execute_tool_call(
                 store,
                 &ToolCallRequest::AuditRunningApps {
@@ -325,7 +416,7 @@ fn handle_user_line(
     if let Some(raw_json) = input.strip_prefix("/tool") {
         match parse_tool_call(raw_json.trim()) {
             Some(req) => {
-                let result = guard.with_store(|store| Ok(execute_tool_call(store, &req)))?;
+                let result = ctx.guard.with_store(|store| Ok(execute_tool_call(store, &req)))?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
             None => {
@@ -335,19 +426,9 @@ fn handle_user_line(
         return Ok(());
     }
 
-    match engine.as_deref_mut() {
-        Some(llm) => {
-            let reply = guard.with_store(|store| {
-                run_conversational_turn(llm, store, history, input)
-            })?;
-            println!("{reply}");
-        }
-        None => {
-            println!(
-                "[memory-only] LLM is disabled. Use /tasks, /memories, /habits, /audit, /tool <json>, or /sync."
-            );
-        }
-    }
+    let response = ctx.handle_prompt(input)?;
+    println!("[{}] {}", response.tier, response.reply);
+    voice.speak_if_enabled(&response.reply);
 
     Ok(())
 }
